@@ -16,14 +16,20 @@ import { useSubjects } from "@/hooks/useSubjects";
 import { setActiveSessionId } from "@/lib/active-session";
 import {
   createSession,
+  downloadDeck,
   getDashboard,
   getDueQueue,
   getQuestionSettings,
+  getSyllabus,
+  listFlags,
+  listImports,
   listQuestions,
   listSources,
   listTests,
   listTopics,
+  type ImportItem,
   type Subject,
+  type Syllabus,
   type Topic,
 } from "@/lib/api-client";
 import { basePath } from "@/lib/nav";
@@ -116,6 +122,15 @@ export function SubjectsSection() {
   const [menuId, setMenuId] = useState<string | null>(null);
   const [startingId, setStartingId] = useState<string | null>(null);
   const [live, setLive] = useState<LiveTotals | null>(null);
+  const [reviewMinutes, setReviewMinutes] = useState<number | null>(null);
+  const [importsOn, setImportsOn] = useState(false);
+  const [deckOn, setDeckOn] = useState(false);
+  const [syllabi, setSyllabi] = useState<Record<string, Syllabus>>({});
+  const [openSyllabus, setOpenSyllabus] = useState<string | null>(null);
+  const [imports, setImports] = useState<ImportItem[] | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [category, setCategory] = useState("all");
+  const [sortUrgency, setSortUrgency] = useState(false);
   const sample = subjectsPlaceholder;
 
   useEffect(() => {
@@ -167,22 +182,85 @@ export function SubjectsSection() {
         due: dashboardResult.status === "fulfilled" ? dashboardResult.value.due_today : null,
         facts,
       });
+      if (dashboardResult.status === "fulfilled" && dashboardResult.value.estimated_review_minutes != null) {
+        setReviewMinutes(dashboardResult.value.estimated_review_minutes);
+      }
     });
     return () => {
       cancelled = true;
     };
   }, [rows, status]);
 
+  useEffect(() => {
+    let cancelled = false;
+    listFlags()
+      .then(async (body) => {
+        if (cancelled) return;
+        const on = Boolean(body.flags.import_history);
+        setImportsOn(on);
+        setDeckOn(body.flags.deck_export === true);
+        if (body.flags.curriculum === true) {
+          const pages = await Promise.all(
+            rows.map(async (subject) => {
+              try {
+                return [subject.id, await getSyllabus(subject.id)] as const;
+              } catch {
+                return null;
+              }
+            }),
+          );
+          if (!cancelled) {
+            setSyllabi(Object.fromEntries(pages.filter((page) => page !== null)));
+          }
+        }
+        if (!on) return;
+        return listImports().then((page) => {
+          if (!cancelled) setImports(page.items);
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setImportsOn(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rows]);
+
+  const categories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const subject of rows) {
+      if (!subject.category) continue;
+      counts.set(subject.category, (counts.get(subject.category) ?? 0) + 1);
+    }
+    return [...counts.entries()];
+  }, [rows]);
+
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return rows;
-    return rows.filter((subject) => {
-      const haystack = `${subject.name} ${subject.description ?? ""}`.toLowerCase();
+    let next = rows.filter((subject) => {
+      if (category !== "all" && subject.category !== category) return false;
+      if (!needle) return true;
+      const haystack = `${subject.name} ${subject.description ?? ""} ${subject.category ?? ""}`.toLowerCase();
       return haystack.includes(needle);
     });
-  }, [query, rows]);
+    if (sortUrgency) {
+      next = [...next].sort((left, right) => (right.due_count ?? 0) - (left.due_count ?? 0));
+    }
+    return next;
+  }, [category, query, rows, sortUrgency]);
 
   const dueTotal = live ? Object.values(live.facts).reduce((sum, fact) => sum + fact.due, 0) : null;
+  const masteryRows = rows.filter((subject) => subject.mastery_pct != null);
+  const masteryAverage = masteryRows.length
+    ? Math.round(masteryRows.reduce((sum, subject) => sum + (subject.mastery_pct ?? 0), 0) / masteryRows.length)
+    : null;
+  const masteryDelta = masteryRows.length
+    ? Math.round(masteryRows.reduce((sum, subject) => sum + (subject.mastery_delta ?? 0), 0) / masteryRows.length)
+    : null;
+  const goldRows = rows.filter((subject) => subject.gold_accuracy != null);
+  const goldAccuracy = goldRows.length
+    ? goldRows.reduce((sum, subject) => sum + (subject.gold_accuracy ?? 0), 0) / goldRows.length
+    : null;
   const busiest = useMemo(() => {
     if (!live) return null;
     let best: { name: string; due: number } | null = null;
@@ -273,11 +351,12 @@ export function SubjectsSection() {
       ) : null}
 
       <div className="grid grid-cols-1 gap-md sm:grid-cols-2 min-[1138px]:grid-cols-4">
-        {/* BACKEND_GAP(subjects-1) */}
-        <Stat label="Total Mastery Coverage" value={`${sample.mastery}%`}>
-          <span className="font-semibold text-primary">{sample.masteryDelta}</span>
+        <Stat label="Total Mastery Coverage" value={`${masteryAverage == null ? sample.mastery : masteryAverage}%`}>
+          <span className="font-semibold text-primary">
+            {masteryDelta == null ? sample.masteryDelta : `${masteryDelta >= 0 ? "+" : ""}${masteryDelta} pts`}
+          </span>
           <p>{sample.masteryDetail}</p>
-          <Meter value={sample.mastery} tone="primary" />
+          <Meter value={masteryAverage ?? sample.mastery} tone="primary" />
         </Stat>
         <Stat label="Active Study Vault" value={live?.cards == null ? String(sample.vaultCards) : String(live.cards)}>
           <p>Cards</p>
@@ -296,33 +375,46 @@ export function SubjectsSection() {
               className="rounded-md"
             />
           </p>
-          {/* BACKEND_GAP(subjects-2) */}
-          <p>{sample.urgentMinutes}</p>
+          <p>{reviewMinutes == null ? sample.urgentMinutes : `${reviewMinutes} min`}</p>
         </Stat>
         <Stat label="Gold Questions" value={live?.gold == null ? String(sample.goldCount) : String(live.gold)}>
           <p>Top tier</p>
           <p>High-yield mastered concepts</p>
-          {/* BACKEND_GAP(subjects-3) */}
-          <p className="font-semibold text-status-strong">{sample.goldRate}</p>
+          <p className="font-semibold text-status-strong">
+            {goldAccuracy == null ? sample.goldRate : `${Math.round(goldAccuracy * 100)}% accuracy`}
+          </p>
         </Stat>
       </div>
 
       <div className="flex min-w-0 flex-col justify-between gap-sm md:flex-row md:items-center">
         <div className="flex flex-wrap gap-xs">
-          <FilterChip label={`All Subjects (${rows.length})`} selected />
-          {/* BACKEND_GAP(subjects-4) */}
-          {sample.categories.map((category) => (
-            <FilterChip
-              key={category.id}
-              label={`${category.label} (${category.count})`}
-              disabled
-              title="Coming soon"
-              className="disabled:opacity-100"
-            />
-          ))}
+          <FilterChip label={`All Subjects (${rows.length})`} selected={category === "all"} onClick={() => setCategory("all")} />
+          {categories.length > 0
+            ? categories.map(([label, count]) => (
+                <FilterChip
+                  key={label}
+                  label={`${label} (${count})`}
+                  selected={category === label}
+                  onClick={() => setCategory(label)}
+                />
+              ))
+            : sample.categories.map((item) => (
+                <FilterChip
+                  key={item.id}
+                  label={`${item.label} (${item.count})`}
+                  disabled
+                  title="Coming soon"
+                  className="disabled:opacity-100"
+                />
+              ))}
         </div>
-        {/* BACKEND_GAP(subjects-5) */}
-        <Button variant="quiet" className="min-h-11 whitespace-nowrap px-sm disabled:opacity-100" disabled title="Coming soon">
+        <Button
+          variant="quiet"
+          className="min-h-11 whitespace-nowrap px-sm disabled:opacity-100"
+          disabled={rows.every((subject) => subject.due_count == null)}
+          title={rows.every((subject) => subject.due_count == null) ? "Coming soon" : undefined}
+          onClick={() => setSortUrgency((current) => !current)}
+        >
           Sort by: Review Urgency
           <Icon name="expand_more" size="sm" />
         </Button>
@@ -338,8 +430,16 @@ export function SubjectsSection() {
         {visible.map((subject, index) => {
           const extra = sample.cards[index % sample.cards.length];
           const facts = live?.facts[subject.id];
-          const modules: SubjectModuleSample[] =
-            facts && facts.topics.length > 0
+          const syllabus = syllabi[subject.id];
+          const liveModules = syllabus?.modules ?? [];
+          const shownModules = openSyllabus === subject.id ? liveModules : liveModules.slice(0, 3);
+          const modules: SubjectModuleSample[] = liveModules.length
+            ? shownModules.map((topic) => ({
+                title: topic.title,
+                score: `${topic.mastery_pct}%`,
+                tone: topic.status === "strong" ? "strong" : topic.status === "stable" ? "stable" : "review",
+              }))
+            : facts && facts.topics.length > 0
               ? facts.topics.slice(0, 3).map((topic, topicIndex) => ({
                   title: topic.title,
                   score: extra.modules[topicIndex % extra.modules.length].score,
@@ -353,9 +453,21 @@ export function SubjectsSection() {
               sample={extra}
               cardsLabel={facts ? `${facts.cards} cards` : extra.cardsLabel}
               notesLabel={facts ? `${facts.sources} notes` : extra.notesLabel}
-              due={facts?.due ?? 0}
+              due={facts?.due ?? subject.due_count ?? 0}
+              minutes={
+                subject.due_count == null
+                  ? extra.minutes
+                  : `${Math.ceil((subject.due_count * 30) / 60)} min`
+              }
               modules={modules}
-              moduleCount={facts && facts.topics.length > 0 ? facts.topics.length : extra.moduleCount}
+              moduleCount={syllabus ? syllabus.total_topics : facts && facts.topics.length > 0 ? facts.topics.length : extra.moduleCount}
+              masteryPct={subject.mastery_pct}
+              syllabusLive={Boolean(syllabus)}
+              deckOn={deckOn}
+              onViewAll={() => setOpenSyllabus((current) => (current === subject.id ? null : subject.id))}
+              onExport={() => {
+                downloadDeck(subject.id).catch(() => push("Could not export deck", "error"));
+              }}
               menuOpen={menuId === subject.id}
               starting={startingId === subject.id}
               onMenu={() => setMenuId((current) => (current === subject.id ? null : subject.id))}
@@ -401,18 +513,32 @@ export function SubjectsSection() {
             <Icon name="cloud_upload" size="sm" />
             Upload course files
           </Button>
-          {/* BACKEND_GAP(subjects-6) */}
           <Button
             variant="secondary"
             className="hidden min-h-11 min-w-11 px-sm disabled:opacity-100 lg:inline-flex"
-            disabled
-            title="Coming soon"
+            disabled={!importsOn}
+            title={importsOn ? "View import history" : "Coming soon"}
+            onClick={() => setHistoryOpen(true)}
           >
             <Icon name="history" size="sm" />
             <span className="sr-only">View import history</span>
           </Button>
         </div>
       </Card>
+
+      <Modal open={historyOpen} title="Import history" onClose={() => setHistoryOpen(false)}>
+        {imports && imports.length > 0 ? (
+          <ul className="flex flex-col gap-sm text-body-sm">
+            {imports.map((item) => (
+              <li key={item.id}>
+                {item.file_name} · {item.subject_name} · {item.status}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-body-sm text-text-muted">No imports yet.</p>
+        )}
+      </Modal>
 
       <Modal open={pending !== null} title="Delete subject" onClose={() => setPending(null)}>
         <p className="mb-md text-body-md">Delete {pending?.name}?</p>
@@ -430,35 +556,46 @@ function SubjectCard({
   cardsLabel,
   notesLabel,
   due,
+  minutes,
   modules,
   moduleCount,
+  masteryPct,
+  syllabusLive,
+  deckOn,
   menuOpen,
   starting,
   onMenu,
   onEdit,
   onDelete,
   onStudy,
+  onViewAll,
+  onExport,
 }: {
   subject: Subject;
   sample: SubjectCardSample;
   cardsLabel: string;
   notesLabel: string;
   due: number;
+  minutes: string;
   modules: SubjectModuleSample[];
   moduleCount: number;
+  masteryPct?: number;
+  syllabusLive: boolean;
+  deckOn: boolean;
   menuOpen: boolean;
   starting: boolean;
   onMenu: () => void;
   onEdit: () => void;
   onDelete: () => void;
   onStudy: () => void;
+  onViewAll: () => void;
+  onExport: () => void;
 }) {
   return (
     <Card className="flex min-w-0 flex-col justify-between rounded-lg p-0 shadow-sm">
       <div className="p-md">
         <div className="mb-sm flex items-start justify-between gap-sm">
-          {/* BACKEND_GAP(subjects-4) */}
-          <Badge label={sample.category} tone="stable" className="rounded-md" />
+          <Badge label={subject.category || sample.category} tone="stable" className="rounded-md" />
           <div className="relative">
             <Button variant="quiet" className="min-h-11 min-w-11 px-sm" aria-expanded={menuOpen} onClick={onMenu}>
               <Icon name="more_vert" size="sm" />
@@ -490,10 +627,9 @@ function SubjectCard({
         <div className="mt-md flex flex-col gap-xs">
           <div className="flex items-center justify-between text-label-sm">
             <span className="text-text-muted">Mastery Coverage</span>
-            {/* BACKEND_GAP(subjects-1) */}
-            <span className={`font-bold ${masteryClass[sample.bar]}`}>{sample.mastery}%</span>
+            <span className={`font-bold ${masteryClass[sample.bar]}`}>{masteryPct ?? sample.mastery}%</span>
           </div>
-          <Meter value={sample.mastery} tone={sample.bar} />
+          <Meter value={masteryPct ?? sample.mastery} tone={sample.bar} />
           <div className="flex items-center justify-between text-label-sm text-text-muted">
             <span>{cardsLabel}</span>
             <span>{notesLabel}</span>
@@ -512,13 +648,17 @@ function SubjectCard({
                 <span className="text-label-sm text-text-subtle">{String(index + 1).padStart(2, "0")}</span>
                 <span className="truncate text-body-sm font-medium text-foreground">{module.title}</span>
               </span>
-              {/* BACKEND_GAP(subjects-7) */}
               <Badge label={module.score} tone={toneBadge[module.tone]} className="shrink-0 rounded-full" />
             </div>
           ))}
         </div>
-        {/* BACKEND_GAP(subjects-8) */}
-        <Button variant="quiet" className="mt-sm w-full disabled:opacity-100" disabled title="Coming soon">
+        <Button
+          variant="quiet"
+          className="mt-sm w-full disabled:opacity-100"
+          disabled={!syllabusLive}
+          title={syllabusLive ? undefined : "Coming soon"}
+          onClick={onViewAll}
+        >
           View all {moduleCount} modules
         </Button>
       </div>
@@ -528,18 +668,22 @@ function SubjectCard({
             <Icon name="schedule" size="sm" />
             {due} due today
           </span>
-          {/* BACKEND_GAP(subjects-2) */}
-          <span className="text-text-subtle">{sample.minutes}</span>
+          <span className="text-text-subtle">{minutes}</span>
         </div>
         <div className="flex items-center gap-sm">
           <Button className="min-w-0 flex-1 whitespace-nowrap px-sm text-body-sm" disabled={starting} onClick={onStudy}>
             <Icon name="play_arrow" size="sm" />
             Study now
           </Button>
-          {/* BACKEND_GAP(subjects-8) */}
-          <Button variant="secondary" className="whitespace-nowrap px-sm text-body-sm disabled:opacity-100" disabled title="Coming soon">
-            <Icon name="menu_book" size="sm" />
-            Open subject
+          <Button
+            variant="secondary"
+            className="whitespace-nowrap px-sm text-body-sm disabled:opacity-100"
+            disabled={!deckOn}
+            title={deckOn ? "Download deck.json" : "Coming soon"}
+            onClick={onExport}
+          >
+            <Icon name="file_download" size="sm" />
+            Export deck
           </Button>
         </div>
       </div>

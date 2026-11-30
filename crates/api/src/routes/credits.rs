@@ -1,26 +1,86 @@
-use axum::{extract::State, http::HeaderMap, Json};
+use axum::{
+    extract::State,
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
 use chrono::Utc;
+use serde::Deserialize;
+use serde_json::Value;
 use storage::CreditsRepository;
-use study_core::{CreditKind, CreditsBalance, CreditsLedgerEntry, TopUpRequest};
+use study_core::{CreditKind, CreditsLedgerEntry, TopUpRequest};
 
+use crate::audit;
 use crate::auth_context::current_user;
 use crate::error::ApiError;
+use crate::flags;
+use crate::phase5;
 use crate::state::AppState;
 
-pub async fn balance(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<CreditsBalance>, ApiError> {
+#[derive(Debug, Deserialize)]
+pub struct AutoReloadBody {
+    pub enabled: bool,
+    pub threshold: Option<i64>,
+    pub amount: Option<i64>,
+}
+
+pub async fn balance(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let user = current_user(&state, &headers).await?;
-    Ok(Json(state.store.balance(&user.user_id).await?))
+    let balance = state.store.balance(&user.user_id).await?;
+    Ok(Json(phase5::decorate_balance(&state, &user.user_id, balance).await?))
 }
 
 pub async fn ledger(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<Vec<CreditsLedgerEntry>>, ApiError> {
+) -> Result<Json<Vec<Value>>, ApiError> {
     let user = current_user(&state, &headers).await?;
-    Ok(Json(state.store.list_ledger(&user.user_id, 100).await?))
+    let rows = state.store.list_ledger(&user.user_id, 100).await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(phase5::decorate_ledger_entry(&state, &row).await?);
+    }
+    Ok(Json(out))
+}
+
+pub async fn ledger_csv(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+    if !flags::enabled(&state, "credits_plan").await {
+        return Err(ApiError::NotFound);
+    }
+    let user = current_user(&state, &headers).await?;
+    audit::record(&state, &headers, Some(user.user_id.clone()), "export", None).await;
+    let body = phase5::ledger_csv_body(&state, &user.user_id).await?;
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+        body,
+    )
+        .into_response())
+}
+
+pub async fn auto_reload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AutoReloadBody>,
+) -> Result<Json<Value>, ApiError> {
+    if !flags::enabled(&state, "credits_plan").await {
+        return Err(ApiError::NotFound);
+    }
+    let user = current_user(&state, &headers).await?;
+    if body.enabled {
+        return Err(ApiError::Invalid("auto-reload is off"));
+    }
+    state
+        .store
+        .set_credit_plan_auto_reload(
+            &user.user_id,
+            false,
+            body.threshold,
+            body.amount,
+        )
+        .await?;
+    let balance = state.store.balance(&user.user_id).await?;
+    Ok(Json(phase5::decorate_balance(&state, &user.user_id, balance).await?))
 }
 
 pub async fn topup(
@@ -36,7 +96,7 @@ pub async fn topup(
         .payment
         .start_topup(&user.user_id, body.amount_credits, &body.idempotency_key)
         .await
-        .map_err(|msg| ApiError::InvalidOwned(msg))?;
+        .map_err(ApiError::InvalidOwned)?;
     let entry = state
         .store
         .append_entry(
@@ -46,6 +106,14 @@ pub async fn topup(
             Some(payment.reference),
         )
         .await?;
+    audit::record(
+        &state,
+        &headers,
+        Some(user.user_id.clone()),
+        "credit_change",
+        Some(entry.id.clone()),
+    )
+    .await;
     Ok(Json(entry))
 }
 

@@ -1,5 +1,7 @@
 import { Head, Html, Main, NextScript } from "next/document";
 
+import { themeBootScript } from "@/lib/theme";
+
 export default function Document() {
   return (
     <Html lang="en">
@@ -10,6 +12,7 @@ export default function Document() {
         />
       </Head>
       <body>
+        <script dangerouslySetInnerHTML={{ __html: themeBootScript }} />
         <Main />
         <NextScript />
       </body>

@@ -94,6 +94,32 @@ fn row_to_sync_record(table: &str, row: &sea_orm::QueryResult) -> Result<SyncRec
             payload.insert(key.to_owned(), Value::String(val));
         }
     }
+    if table == "subjects" {
+        let category: Option<String> = row.try_get("", "category").unwrap_or(None);
+        let level: Option<String> = row.try_get("", "level").unwrap_or(None);
+        let archived: i64 = row.try_get("", "archived").unwrap_or(0);
+        payload.insert(
+            "category".into(),
+            category.map(Value::String).unwrap_or(Value::Null),
+        );
+        payload.insert(
+            "level".into(),
+            level.map(Value::String).unwrap_or(Value::Null),
+        );
+        payload.insert("archived".into(), Value::Bool(archived != 0));
+        let exam_on: Option<String> = row.try_get("", "exam_on").unwrap_or(None);
+        payload.insert(
+            "exam_on".into(),
+            exam_on.map(Value::String).unwrap_or(Value::Null),
+        );
+    }
+    if table == "questions" {
+        let gold_at: Option<String> = row.try_get("", "gold_at").unwrap_or(None);
+        payload.insert(
+            "gold_at".into(),
+            gold_at.map(Value::String).unwrap_or(Value::Null),
+        );
+    }
     Ok(SyncRecord {
         table: table.to_owned(),
         id,
@@ -171,7 +197,7 @@ impl SyncEngine for Store {
                 .db
                 .query_one(Statement::from_sql_and_values(
                     backend,
-                    &format!("SELECT version, user_id FROM {} WHERE id = ?1", record.table),
+                    format!("SELECT version, user_id FROM {} WHERE id = ?1", record.table),
                     [record.id.clone().into()],
                 ))
                 .await

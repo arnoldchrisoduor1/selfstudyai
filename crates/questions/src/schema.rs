@@ -73,24 +73,166 @@ pub fn extract_json_value(raw: &str) -> Result<serde_json::Value, QuestionsError
 }
 
 pub fn parse_generated_questions(raw: &str) -> Result<Vec<GeneratedQuestionJson>, QuestionsError> {
-    let value = extract_json_value(raw)?;
-    if let Some(arr) = value.as_array() {
+    let mut value = extract_json_value(raw)?;
+    if let Some(arr) = value.as_array_mut() {
         return arr
-            .iter()
+            .iter_mut()
             .map(|item| {
+                normalize_question_value(item);
                 serde_json::from_value::<GeneratedQuestionJson>(item.clone())
                     .map_err(|e| QuestionsError::validation(format!("question schema: {e}")))
             })
             .collect();
     }
     if value.get("questions").and_then(|v| v.as_array()).is_some() {
+        if let Some(questions) = value.get_mut("questions").and_then(|v| v.as_array_mut()) {
+            for item in questions.iter_mut() {
+                normalize_question_value(item);
+            }
+        }
         let questions = value.get("questions").cloned().unwrap();
         return serde_json::from_value::<Vec<GeneratedQuestionJson>>(questions)
             .map_err(|e| QuestionsError::validation(format!("questions array: {e}")));
     }
+    normalize_question_value(&mut value);
     serde_json::from_value::<GeneratedQuestionJson>(value)
         .map(|q| vec![q])
         .map_err(|e| QuestionsError::validation(format!("question schema: {e}")))
+}
+
+/// Models often emit looser shapes than the schema. Coerce common variants in place.
+fn normalize_question_value(value: &mut serde_json::Value) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+
+    if let Some(citations) = obj.get_mut("citations") {
+        normalize_citations(citations);
+    }
+
+    let mut derived_correct: Option<String> = None;
+    if let Some(options) = obj.get_mut("options") {
+        derived_correct = normalize_options(options);
+    }
+    if obj
+        .get("correct_option")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none()
+    {
+        if let Some(correct) = derived_correct {
+            obj.insert("correct_option".into(), serde_json::Value::String(correct));
+        }
+    }
+}
+
+fn normalize_citations(citations: &mut serde_json::Value) {
+    match citations {
+        serde_json::Value::String(id) => {
+            let id = id.trim().to_owned();
+            if !id.is_empty() {
+                *citations = serde_json::json!({ "chunk_ids": [id] });
+            }
+        }
+        serde_json::Value::Array(items) => {
+            let mut chunk_ids = Vec::new();
+            for item in items.iter() {
+                if let Some(id) = item.as_str() {
+                    let id = id.trim();
+                    if !id.is_empty() {
+                        chunk_ids.push(id.to_owned());
+                    }
+                    continue;
+                }
+                if let Some(obj) = item.as_object() {
+                    for key in ["chunk_id", "chunk_ids", "id"] {
+                        if let Some(id) = obj.get(key).and_then(|v| v.as_str()) {
+                            let id = id.trim();
+                            if !id.is_empty() {
+                                chunk_ids.push(id.to_owned());
+                            }
+                            break;
+                        }
+                        if let Some(arr) = obj.get(key).and_then(|v| v.as_array()) {
+                            for v in arr {
+                                if let Some(id) = v.as_str() {
+                                    let id = id.trim();
+                                    if !id.is_empty() {
+                                        chunk_ids.push(id.to_owned());
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            if !chunk_ids.is_empty() {
+                *citations = serde_json::json!({ "chunk_ids": chunk_ids });
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if map.contains_key("chunk_ids") || (map.contains_key("url") && map.contains_key("excerpt"))
+            {
+                return;
+            }
+            for key in ["chunk_id", "id"] {
+                if let Some(id) = map.get(key).and_then(|v| v.as_str()) {
+                    let id = id.trim();
+                    if !id.is_empty() {
+                        *citations = serde_json::json!({ "chunk_ids": [id] });
+                        return;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn normalize_options(options: &mut serde_json::Value) -> Option<String> {
+    let items = options.as_array()?;
+    if items.iter().all(|item| item.is_string()) {
+        return None;
+    }
+
+    let mut texts = Vec::new();
+    let mut correct: Option<String> = None;
+    for item in items {
+        if let Some(text) = item.as_str() {
+            let text = text.trim();
+            if !text.is_empty() {
+                texts.push(text.to_owned());
+            }
+            continue;
+        }
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let text = ["option", "text", "label", "value", "answer"]
+            .iter()
+            .find_map(|key| obj.get(*key).and_then(|v| v.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let Some(text) = text else {
+            continue;
+        };
+        if obj.get("correct").and_then(|v| v.as_bool()) == Some(true) {
+            correct = Some(text.clone());
+        }
+        texts.push(text);
+    }
+    if texts.len() >= 2 {
+        *options = serde_json::Value::Array(
+            texts
+                .into_iter()
+                .map(serde_json::Value::String)
+                .collect(),
+        );
+    }
+    correct
 }
 
 pub fn validate_generated(
@@ -219,5 +361,34 @@ mod tests {
         let raw = r#"{"questions":[{"kind":"written","cognitive_level":"recall","stem":"S","model_answer":"A","citations":{"chunk_ids":["c1"]}}]}"#;
         let parsed = parse_generated_questions(raw).unwrap();
         assert_eq!(parsed.len(), 1);
+    }
+
+    #[test]
+    fn parse_normalizes_bare_citation_ids_and_option_objects() {
+        let raw = r#"{
+          "questions":[{
+            "kind":"mcq",
+            "cognitive_level":"recall",
+            "stem":"What is X?",
+            "options":[
+              {"option":"A tree","correct":false},
+              {"option":"A graph","correct":true}
+            ],
+            "explanation":"because",
+            "citations":["c1"]
+          }]
+        }"#;
+        let parsed = parse_generated_questions(raw).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            parsed[0].options.as_ref().unwrap(),
+            &vec!["A tree".to_string(), "A graph".to_string()]
+        );
+        assert_eq!(parsed[0].correct_option.as_deref(), Some("A graph"));
+        match &parsed[0].citations {
+            GeneratedCitation::Notes { chunk_ids } => assert_eq!(chunk_ids, &vec!["c1".to_string()]),
+            GeneratedCitation::Online { .. } => panic!("expected notes citations"),
+        }
+        validate_generated(&parsed[0], GroundingMode::Notes, Some(&["c1".into()])).unwrap();
     }
 }

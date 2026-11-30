@@ -25,5 +25,6 @@ Workspace content max width is `--layout-max` (1280px). Reading and exam columns
 
 - Data tables render as stacked cards under 768. Each card shows the column label with the cell value.
 - Touch targets are at least 44px on the short side. Toolbar icon glyphs may be 32px if the button box is 44px.
+- Tutor outline rail collapses to a progress bar and “N of M” under 768. The chunk column stays within `--layout-reading`. Action buttons wrap. No page-level horizontal scroll at 390, 768, or 1280.
 - Do not use a hover translate that shifts layout.
 - `prefers-reduced-motion: reduce` shortens animation and transition to nearly zero. Do not rely on motion to convey state.

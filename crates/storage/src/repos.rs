@@ -22,6 +22,9 @@ fn subject_from(model: subject::Model) -> Subject {
         id: model.id,
         name: model.name,
         description: model.description,
+        category: model.category,
+        level: model.level,
+        archived: model.archived,
         created_at: model.created_at,
         updated_at: model.updated_at,
     }
@@ -112,7 +115,6 @@ impl LocalProfileRepository for Store {
             deleted_at,
             created_at: Set(stamp.clone()),
             updated_at: Set(stamp),
-            ..Default::default()
         };
         let model = active.insert(&self.db).await.map_err(map_query)?;
         Ok(profile_from(model))
@@ -194,12 +196,14 @@ impl SubjectRepository for Store {
             id: Set(study_core::new_id()),
             name: Set(input.name),
             description: Set(input.description),
+            category: Set(input.category),
+            level: Set(input.level),
+            archived: Set(input.archived),
             user_id,
             version,
             deleted_at,
             created_at: Set(stamp.clone()),
             updated_at: Set(stamp),
-            ..Default::default()
         };
         let model = active.insert(&self.db).await.map_err(map_query)?;
         Ok(subject_from(model))
@@ -224,6 +228,9 @@ impl SubjectRepository for Store {
         let mut active: subject::ActiveModel = existing.into();
         active.name = Set(input.name);
         active.description = Set(input.description);
+        active.category = Set(input.category);
+        active.level = Set(input.level);
+        active.archived = Set(input.archived);
         active.updated_at = Set(self.now());
         active.version = bump_version(ver);
         let model = active.update(&self.db).await.map_err(map_query)?;
@@ -298,7 +305,6 @@ impl SettingRepository for Store {
             deleted_at,
             created_at: Set(stamp.clone()),
             updated_at: Set(stamp),
-            ..Default::default()
         };
         let model = active.insert(&self.db).await.map_err(map_query)?;
         Ok(setting_from(model))

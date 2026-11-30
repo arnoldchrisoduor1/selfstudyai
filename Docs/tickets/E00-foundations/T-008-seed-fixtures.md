@@ -5,7 +5,7 @@ epic: E00-foundations
 priority: P2
 size: M
 phase: 1
-status: todo
+status: done
 blocked_by: []
 gaps: []
 screens: []
@@ -107,11 +107,11 @@ Rewriting every test to the helper. Seeding card states, reviews, tests, or a us
 
 ## Definition of done
 
-- [ ] No migration
-- [ ] Command documented in the README
-- [ ] Idempotent seed test and one builder test green
-- [ ] No placeholder or gap row
-- [ ] No feature flag; production refusal is the guard
+- [x] No migration
+- [x] Command documented in the README
+- [x] Idempotent seed test and one builder test green
+- [x] No placeholder or gap row
+- [x] No feature flag; production refusal is the guard
 
 ## Open questions
 

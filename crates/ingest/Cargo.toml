@@ -14,6 +14,4 @@ pdf-extract = "0.9"
 lopdf = "0.36"
 indexmap = "2"
 epub = "2.1"
-
-[dev-dependencies]
 zip = { version = "2", default-features = false, features = ["deflate"] }

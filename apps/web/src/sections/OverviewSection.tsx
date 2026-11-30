@@ -9,15 +9,31 @@ import { Icon } from "@self-study/ui/Icon";
 import { SearchInput } from "@self-study/ui/SearchInput";
 
 import {
+  createSession,
   getDailyActivity,
   getDashboard,
+  getDueQueueLoad,
+  getNextBatch,
   getLearningSettings,
+  getResumePlan,
+  getSubjectProgress,
+  getUpcomingTest,
+  listActivity,
+  listFlags,
   listProfiles,
   listQuestions,
   listSubjects,
+  searchAnswer,
+  type ActivityItem,
+  type ActivityKind,
   type DailyActivity,
+  type SearchAnswerCitation,
   type MasteryRow,
+  type NextBatch,
+  type SubjectProgress,
+  type UpcomingTest,
 } from "@/lib/api-client";
+import { setActiveSessionId } from "@/lib/active-session";
 import { basePath } from "@/lib/nav";
 import {
   overviewPlaceholder,
@@ -32,6 +48,8 @@ interface ChartDay {
   points: number;
   questions: number;
   today: boolean;
+  retention: number | null;
+  cardsMastered: number | null;
 }
 
 interface LiveSubject {
@@ -50,6 +68,13 @@ interface LiveOverview {
   weeklyPoints: number;
   weeklyDeltaPct: number | null;
   gold: number | null;
+  goldCount: number | null;
+  goldDelta: number | null;
+  knowledge: number | null;
+  knowledgeDelta: number | null;
+  mastered: number | null;
+  masteredDelta: number | null;
+  stabilityPct: number | null;
   subjects: LiveSubject[];
   days: ChartDay[];
   activity: DailyActivity[];
@@ -87,6 +112,31 @@ function greeting(date: Date): string {
   return "Good evening";
 }
 
+function activityVisual(kind: ActivityKind): { icon: string; iconTone: "primary" | "review" } {
+  switch (kind) {
+    case "review":
+      return { icon: "neurology", iconTone: "review" };
+    case "quiz":
+      return { icon: "quiz", iconTone: "primary" };
+    case "gold":
+      return { icon: "workspace_premium", iconTone: "primary" };
+    case "test":
+      return { icon: "assignment", iconTone: "primary" };
+    default:
+      return { icon: "upload", iconTone: "primary" };
+  }
+}
+
+function formatWhen(iso: string): string {
+  const then = new Date(iso);
+  const diffMs = Date.now() - then.getTime();
+  const minutes = Math.max(0, Math.floor(diffMs / 60000));
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours}h ago`;
+  return then.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
 function retentionAt(index: number, count: number, series: number[]): number {
   if (series.length === 0) return 90;
   if (count <= 1) return series[0];
@@ -122,6 +172,8 @@ function buildDays(rows: DailyActivity[], count: number, today: Date): ChartDay[
       points: row?.points_earned ?? 0,
       questions: row?.questions_answered ?? 0,
       today: isToday,
+      retention: row && "retention" in row ? row.retention ?? null : null,
+      cardsMastered: row && row.cards_mastered != null ? row.cards_mastered : null,
     };
   });
 }
@@ -225,7 +277,15 @@ function SoonButton({
   );
 }
 
-function PointsChart({ days, retention }: { days: ChartDay[]; retention: number[] }) {
+function PointsChart({
+  days,
+  retention,
+  liveRetention,
+}: {
+  days: ChartDay[];
+  retention: number[];
+  liveRetention: boolean;
+}) {
   const width = 700;
   const height = 160;
   const baseline = 150;
@@ -240,10 +300,15 @@ function PointsChart({ days, retention }: { days: ChartDay[]; retention: number[
       height: barHeight,
     };
   });
-  const points = days.map((day, index) => {
-    const value = retentionAt(index, days.length, retention);
+  const points = days.flatMap((day, index) => {
+    const value = liveRetention
+      ? day.retention == null
+        ? null
+        : day.retention * 100
+      : retentionAt(index, days.length, retention);
+    if (value == null) return [];
     const y = baseline - ((Math.max(70, Math.min(100, value)) - 70) / 30) * (baseline - 16);
-    return { x: slot * index + slot / 2, y };
+    return [{ x: slot * index + slot / 2, y }];
   });
   const line = points.map((point, index) => `${index === 0 ? "M" : "L"}${point.x} ${point.y}`).join(" ");
   const area =
@@ -302,7 +367,9 @@ function PointsChart({ days, retention }: { days: ChartDay[]; retention: number[
                 {peak.label}: {formatCount(peak.points)} pts
               </span>
               <span className="whitespace-nowrap text-label-sm text-background/70">
-                {peak.questions} questions answered
+                {peak.cardsMastered != null
+                  ? `${peak.cardsMastered} cards mastered`
+                  : `${peak.questions} questions answered`}
               </span>
             </div>
           ) : null}
@@ -331,9 +398,38 @@ function PointsChart({ days, retention }: { days: ChartDay[]; retention: number[
 export function OverviewSection() {
   const router = useRouter();
   const [live, setLive] = useState<LiveOverview | null>(null);
+  const [reviewMinutes, setReviewMinutes] = useState<number | null>(null);
+  const [subjectsDue, setSubjectsDue] = useState<number | null>(null);
+  const [batch, setBatch] = useState<NextBatch | null>(null);
+  const [decay, setDecay] = useState<{ name: string; count: number; overdue: number }[] | null>(null);
+  const [progressBySubject, setProgressBySubject] = useState<Record<string, SubjectProgress>>({});
+  const [upcoming, setUpcoming] = useState<UpcomingTest | null>(null);
   const [range, setRange] = useState<RangeKey>("7");
   const [ask, setAsk] = useState("");
+  const [citedOn, setCitedOn] = useState(false);
+  const [activityOn, setActivityOn] = useState(false);
+  const [activityRows, setActivityRows] = useState<ActivityItem[] | null>(null);
+  const [noteAnswer, setNoteAnswer] = useState("");
+  const [noteCitations, setNoteCitations] = useState<SearchAnswerCitation[]>([]);
+  const [noteLoading, setNoteLoading] = useState(false);
   const sample = overviewPlaceholder;
+
+  useEffect(() => {
+    listFlags()
+      .then((body) => {
+        setCitedOn(body.flags.cited_answers === true);
+        const on = body.flags.activity_feed === true;
+        setActivityOn(on);
+        if (!on) return;
+        listActivity(50)
+          .then((page) => setActivityRows(page.items))
+          .catch(() => setActivityRows([]));
+      })
+      .catch(() => {
+        setCitedOn(false);
+        setActivityOn(false);
+      });
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -351,6 +447,46 @@ export function OverviewSection() {
       const [dashboard, profiles, settings, activity, subjects, gold] = results;
       const rows = activity.status === "fulfilled" ? activity.value : [];
       const dash = dashboard.status === "fulfilled" ? dashboard.value : null;
+      if (dash?.estimated_review_minutes != null) setReviewMinutes(dash.estimated_review_minutes);
+      if (dash?.subjects_due != null) setSubjectsDue(dash.subjects_due);
+      getDueQueueLoad().then((body) => {
+        if (cancelled || Array.isArray(body)) return;
+        const groups = new Map<string, { count: number; overdue: number }>();
+        for (const item of body.items) {
+          const name = item.subject_name || "Subject";
+          const row = groups.get(name) ?? { count: 0, overdue: 0 };
+          row.count += 1;
+          if (item.overdue_days > 0) row.overdue += 1;
+          groups.set(name, row);
+        }
+        setDecay([...groups].map(([name, row]) => ({ name, ...row })));
+      }).catch(() => {
+        if (!cancelled) setDecay(null);
+      });
+      getNextBatch().then((row) => {
+        if (!cancelled) setBatch(row);
+      }).catch(() => {
+        if (!cancelled) setBatch(null);
+      });
+      getUpcomingTest().then((row) => {
+        if (!cancelled) setUpcoming(row);
+      }).catch(() => {
+        if (!cancelled) setUpcoming(null);
+      });
+      if (subjects.status === "fulfilled") {
+        Promise.all(
+          subjects.value.map(async (subject) => {
+            try {
+              return [subject.id, await getSubjectProgress(subject.id)] as const;
+            } catch {
+              return null;
+            }
+          }),
+        ).then((entries) => {
+          if (cancelled) return;
+          setProgressBySubject(Object.fromEntries(entries.filter((entry) => entry !== null)));
+        });
+      }
       const thisStart = iso(addDays(today, -6));
       const prevStart = iso(addDays(today, -13));
       const prevEnd = iso(addDays(today, -7));
@@ -370,6 +506,13 @@ export function OverviewSection() {
         weeklyPoints: weekly,
         weeklyDeltaPct: previous > 0 ? Math.round(((weekly - previous) / previous) * 100) : null,
         gold: gold.status === "fulfilled" ? gold.value.length : null,
+        goldCount: dash?.gold_count ?? null,
+        goldDelta: dash?.gold_delta ?? null,
+        knowledge: dash?.knowledge_score ?? null,
+        knowledgeDelta: dash?.knowledge_score_delta ?? null,
+        mastered: dash?.mastered_count ?? null,
+        masteredDelta: dash?.mastered_delta ?? null,
+        stabilityPct: dash?.stability_pct ?? null,
         subjects:
           subjects.status === "fulfilled"
             ? subjects.value.map((subject) => ({
@@ -396,6 +539,7 @@ export function OverviewSection() {
   }, [live, range]);
 
   const retention = sample.retention;
+  const liveRetention = Boolean(live?.activity.some((row) => "retention" in row));
   const name = live?.name ?? sample.name;
   const due = live?.due ?? 0;
   const streak = live?.streak ?? 0;
@@ -417,10 +561,52 @@ export function OverviewSection() {
         sample: subject,
       }));
 
-  function onAsk(event: FormEvent) {
+  async function resumeSubject(subjectId: string) {
+    const plan = await getResumePlan(subjectId);
+    const session = await createSession({
+      subject_id: subjectId,
+      scope: { source_ids: [], topic_ids: plan.topic_ids },
+      grounding_mode: "notes",
+      mode: "practice",
+    });
+    setActiveSessionId(session.id);
+    await router.push(`${basePath}/study/session/?id=${session.id}`);
+  }
+
+  async function practiceTopic(topic: MasteryRow) {
+    if (!topic.subject_id) return;
+    const session = await createSession({
+      subject_id: topic.subject_id,
+      scope: { source_ids: [], topic_ids: [topic.id] },
+      grounding_mode: "notes",
+      mode: "practice",
+    });
+    setActiveSessionId(session.id);
+    await router.push(`${basePath}/study/session/?id=${session.id}`);
+  }
+
+  async function onAsk(event: FormEvent) {
     event.preventDefault();
     const query = ask.trim();
-    void router.push(query ? `${basePath}/sources/?q=${encodeURIComponent(query)}` : `${basePath}/sources/`);
+    if (!query) {
+      void router.push(`${basePath}/sources/`);
+      return;
+    }
+    if (!citedOn) {
+      void router.push(`${basePath}/sources/?q=${encodeURIComponent(query)}`);
+      return;
+    }
+    setNoteLoading(true);
+    try {
+      const body = await searchAnswer({ question: query });
+      setNoteAnswer(body.answer);
+      setNoteCitations(body.citations);
+    } catch {
+      setNoteAnswer("");
+      setNoteCitations([]);
+    } finally {
+      setNoteLoading(false);
+    }
   }
 
   return (
@@ -432,8 +618,7 @@ export function OverviewSection() {
           </h1>
           <p className="mt-xs text-body-md text-text-muted">
             You have <strong className="font-semibold text-foreground">{due} cards</strong> scheduled across{" "}
-            {/* BACKEND_GAP(overview-13) due queue has no subject id, so this is the subject list length. */}
-            <strong className="font-semibold text-foreground">{subjectCount} subjects</strong> today.
+            <strong className="font-semibold text-foreground">{subjectsDue ?? subjectCount} subjects</strong> today.
           </p>
         </div>
         <Card className="flex shrink-0 items-center gap-md rounded-card px-md py-sm shadow-sm">
@@ -460,15 +645,18 @@ export function OverviewSection() {
       </div>
 
       <div className="grid grid-cols-1 gap-md md:grid-cols-2 min-[949px]:grid-cols-5">
-        {/* BACKEND_GAP(overview-1) */}
         <Metric
           label="Knowledge Score"
-          value={String(sample.knowledgeScore)}
+          value={live?.knowledge == null ? String(sample.knowledgeScore) : String(live.knowledge)}
           suffix={`/ ${sample.knowledgeScale}`}
           delta={
             <>
               <Icon name="arrow_upward" size="sm" />
-              <span>{sample.knowledgeDelta}</span>
+              <span>
+                {live?.knowledgeDelta == null
+                  ? sample.knowledgeDelta
+                  : `${live.knowledgeDelta >= 0 ? "+" : ""}${live.knowledgeDelta}`}
+              </span>
             </>
           }
           detail="Calculated across all subjects"
@@ -477,22 +665,22 @@ export function OverviewSection() {
           label="Reviews Due"
           value={String(due)}
           delta={<span>{live?.retentionPct ?? 90}% target</span>}
-          detail={
-            // BACKEND_GAP(overview-2)
-            sample.estimatedMinutes
-          }
+          detail={reviewMinutes == null ? sample.estimatedMinutes : `${reviewMinutes} min`}
         />
-        {/* BACKEND_GAP(overview-3) */}
         <Metric
           label="Questions Mastered"
-          value={sample.mastered}
+          value={live?.mastered == null ? sample.mastered : String(live.mastered)}
           delta={
             <>
               <Icon name="trending_up" size="sm" />
-              <span>{sample.masteredDelta}</span>
+              <span>
+                {live?.masteredDelta == null
+                  ? sample.masteredDelta
+                  : `${live.masteredDelta >= 0 ? "+" : ""}${live.masteredDelta}`}
+              </span>
             </>
           }
-          detail={sample.masteredStability}
+          detail={live?.stabilityPct == null ? sample.masteredStability : `${live.stabilityPct}% stability`}
         />
         <Metric
           label="Weekly Points"
@@ -510,13 +698,22 @@ export function OverviewSection() {
         />
         <Metric
           label="Gold Questions"
-          value={live?.gold == null ? String(sample.goldCount) : String(live.gold)}
+          value={
+            live?.goldCount != null
+              ? String(live.goldCount)
+              : live?.gold == null
+                ? String(sample.goldCount)
+                : String(live.gold)
+          }
           deltaTone="review"
           delta={
             <>
               <Icon name="star" size="sm" />
-              {/* BACKEND_GAP(overview-4) */}
-              <span>{sample.goldDelta}</span>
+              <span>
+                {live?.goldDelta == null
+                  ? sample.goldDelta
+                  : `${live.goldDelta >= 0 ? "+" : ""}${live.goldDelta} this week`}
+              </span>
             </>
           }
           detail="Mastered high-yield concepts"
@@ -535,34 +732,47 @@ export function OverviewSection() {
               <Icon name="chevron_right" size="sm" />
             </Button>
           </div>
-          {studyCards.map((card) => (
+          {studyCards.map((card) => {
+            const progress = card.id ? progressBySubject[card.id] : undefined;
+            return (
             <Card key={card.id ?? card.name} className="rounded-card p-md shadow-sm">
               <div className="flex flex-col justify-between gap-sm md:flex-row md:items-start">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-sm">
                     <span className={`h-sm w-sm shrink-0 rounded-full ${dotClass[card.sample.dot]}`} />
                     <h3 className="text-body-lg font-bold text-foreground">{card.name}</h3>
-                    {/* BACKEND_GAP(overview-5) */}
                     <Badge
-                      label={card.sample.tag}
+                      label={progress?.chapter_title || card.sample.tag}
                       tone={card.sample.tagTone === "primary" ? "stable" : "neutral"}
                       className="rounded-md"
                     />
                   </div>
-                  <p className="mt-xs truncate text-body-sm text-text-muted">{card.sample.chapter}</p>
+                  <p className="mt-xs truncate text-body-sm text-text-muted">
+                    {progress?.chapter_title || card.sample.chapter}
+                  </p>
                 </div>
-                {/* BACKEND_GAP(overview-6) */}
-                <SoonButton variant="secondary" className="min-h-8 shrink-0 px-sm py-0 text-body-sm disabled:opacity-100 max-md:min-h-11">
-                  Resume
-                  <Icon name="arrow_forward" size="sm" />
-                </SoonButton>
+                {progress && card.id ? (
+                  <Button
+                    variant="secondary"
+                    className="min-h-8 shrink-0 px-sm py-0 text-body-sm max-md:min-h-11"
+                    onClick={() => void resumeSubject(card.id!)}
+                  >
+                    Resume
+                    <Icon name="arrow_forward" size="sm" />
+                  </Button>
+                ) : (
+                  <SoonButton variant="secondary" className="min-h-8 shrink-0 px-sm py-0 text-body-sm disabled:opacity-100 max-md:min-h-11">
+                    Resume
+                    <Icon name="arrow_forward" size="sm" />
+                  </SoonButton>
+                )}
               </div>
               <div className="mt-sm space-y-xs border-t border-border pt-sm">
                 <div className="flex items-center justify-between text-label-sm">
                   <span className="font-medium text-text-muted">Syllabus Completion</span>
-                  <span className="font-bold text-foreground">{card.sample.completion}%</span>
+                  <span className="font-bold text-foreground">{progress?.completion_pct ?? card.sample.completion}%</span>
                 </div>
-                <Meter value={card.sample.completion} tone={card.sample.bar} />
+                <Meter value={progress?.completion_pct ?? card.sample.completion} tone={card.sample.bar} />
                 <div className="flex flex-col justify-between gap-xs text-label-sm text-text-muted md:flex-row md:items-center">
                   <div className="flex flex-wrap items-center gap-md">
                     <span className="inline-flex items-center gap-xs">
@@ -574,21 +784,21 @@ export function OverviewSection() {
                       {card.sample.notes}
                     </span>
                   </div>
-                  <span>{card.sample.studied}</span>
+                  <span>{progress?.last_studied_at ? progress.last_studied_at.slice(0, 10) : card.sample.studied}</span>
                 </div>
               </div>
             </Card>
-          ))}
+            );
+          })}
         </div>
 
         <div className="flex min-w-0 flex-col gap-md min-[949px]:col-span-4">
-          {/* BACKEND_GAP(overview-7) */}
           <Card className="rounded-card border-primary-border bg-primary-subtle p-md shadow-sm">
             <div className="flex items-center justify-between text-label-sm font-semibold uppercase tracking-wide text-primary">
               <span>Next recommended batch</span>
-              <span>2.5 min</span>
+              <span>{batch ? `${batch.estimated_minutes} min` : "2.5 min"}</span>
             </div>
-            <h3 className="mt-sm text-headline-sm font-bold text-foreground">{sample.burstTitle}</h3>
+            <h3 className="mt-sm text-headline-sm font-bold text-foreground">{batch?.title ?? sample.burstTitle}</h3>
             <p className="mt-xs text-body-sm text-text-muted">{sample.burstBody}</p>
             <SoonButton variant="primary" className="mt-sm min-h-8 w-full px-sm py-0 text-body-sm disabled:opacity-100 max-md:min-h-11">
               <Icon name="bolt" size="sm" />
@@ -600,13 +810,21 @@ export function OverviewSection() {
             </p>
           </Card>
 
-          {/* BACKEND_GAP(overview-8) */}
           <Card className="rounded-card p-md shadow-sm">
             <p className="text-label-sm font-semibold uppercase tracking-wide text-text-muted">
               Queued by retention decay
             </p>
             <div className="mt-sm flex flex-col gap-xs">
-              {sample.queue.map((row) => (
+              {(decay
+                ? decay.map((row) => ({
+                    name: row.name,
+                    stability: `${row.count} due`,
+                    overdue: row.overdue ? `${row.overdue} overdue` : "",
+                    count: String(row.count),
+                    dot: "primary" as const,
+                  }))
+                : sample.queue
+              ).map((row) => (
                 <div key={row.name} className="flex items-center justify-between gap-sm rounded-md p-sm">
                   <div className="flex min-w-0 items-center gap-sm">
                     <span className={`h-sm w-sm shrink-0 rounded-full ${dotClass[row.dot]}`} />
@@ -634,25 +852,42 @@ export function OverviewSection() {
             </div>
           </Card>
 
-          {/* BACKEND_GAP(overview-9) */}
           <Card className="rounded-card p-md shadow-sm">
             <div className="flex items-center justify-between gap-sm">
               <span className="inline-flex items-center gap-xs text-label-sm font-semibold uppercase tracking-wide text-text-muted">
                 <Icon name="assignment_turned_in" size="sm" className="text-primary" />
                 Upcoming Final Test
               </span>
-              <Badge label={sample.upcomingWhen} tone="stable" className="rounded-md" />
+              <Badge
+                label={
+                  upcoming == null
+                    ? sample.upcomingWhen
+                    : upcoming.days_until == null
+                      ? "No date"
+                      : `${upcoming.days_until} days`
+                }
+                tone="stable"
+                className="rounded-md"
+              />
             </div>
             <div className="mt-sm flex items-baseline justify-between gap-sm">
-              <h3 className="text-body-md font-bold text-foreground">{sample.upcomingTitle}</h3>
-              <span className="text-body-md font-bold text-primary">{sample.upcomingReadiness}%</span>
+              <h3 className="text-body-md font-bold text-foreground">
+                {upcoming == null ? sample.upcomingTitle : upcoming.exam_on ?? "No exam date"}
+              </h3>
+              <span className="text-body-md font-bold text-primary">
+                {upcoming ? upcoming.readiness : sample.upcomingReadiness}%
+              </span>
             </div>
-            <p className="mt-xs text-label-sm text-text-muted">{sample.upcomingTarget}</p>
+            <p className="mt-xs text-label-sm text-text-muted">
+              {upcoming ? `Target ${upcoming.target}% · ${upcoming.band}` : sample.upcomingTarget}
+            </p>
             <div className="mt-sm">
-              <Meter value={sample.upcomingReadiness} tone="primary" />
+              <Meter value={upcoming?.readiness ?? sample.upcomingReadiness} tone="primary" />
             </div>
             <div className="mt-sm flex items-center justify-between text-label-sm">
-              <span className="text-text-muted">{sample.upcomingReadiness}% readiness</span>
+              <span className="text-text-muted">
+                {upcoming ? upcoming.readiness : sample.upcomingReadiness}% readiness
+              </span>
               <SoonButton variant="quiet" className="min-h-11 px-sm disabled:opacity-100">
                 Configure test
                 <Icon name="chevron_right" size="sm" />
@@ -686,9 +921,8 @@ export function OverviewSection() {
           </div>
         </div>
         <div className="mt-md overflow-x-auto">
-          {/* BACKEND_GAP(overview-10) retention line is the design sample; bars are daily points. */}
           <div style={{ minWidth: chartDays.length > 7 ? chartDays.length * 48 : undefined }}>
-            <PointsChart days={chartDays} retention={retention} />
+            <PointsChart days={chartDays} retention={retention} liveRetention={liveRetention} />
           </div>
         </div>
         <div className="mt-sm flex flex-wrap items-center gap-md text-label-sm text-text-muted">
@@ -736,9 +970,25 @@ export function OverviewSection() {
                 Search
               </Button>
             </form>
+            {citedOn && noteLoading ? (
+              <p className="mt-sm text-body-sm text-text-muted">Searching notes…</p>
+            ) : null}
+            {citedOn && noteAnswer ? (
+              <div className="mt-sm flex flex-col gap-sm rounded-md bg-muted/50 p-sm">
+                <p className="text-body-sm text-foreground">{noteAnswer}</p>
+                {noteCitations.length ? (
+                  <ul className="flex flex-col gap-xs text-label-sm text-text-muted">
+                    {noteCitations.map((row, index) => (
+                      <li key={row.hit_id}>
+                        [{index + 1}] {row.quote}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
           </Card>
 
-          {/* BACKEND_GAP(overview-11) */}
           <Card className="rounded-card p-md shadow-sm">
             <div className="flex items-center justify-between gap-sm">
               <div className="flex items-center gap-sm">
@@ -748,29 +998,53 @@ export function OverviewSection() {
               <span className="text-label-sm text-text-muted">Synced with vault</span>
             </div>
             <div className="mt-md flex flex-col gap-md">
-              {sample.activity.map((row) => (
-                <div key={row.title} className="flex items-start gap-sm">
-                  <span
-                    className={`inline-flex h-logo w-logo shrink-0 items-center justify-center rounded-md border ${
-                      row.iconTone === "review"
-                        ? "border-status-review-border bg-status-review-bg text-status-review"
-                        : "border-primary-border bg-primary-subtle text-primary"
-                    }`}
-                  >
-                    <Icon name={row.icon} size="sm" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-start justify-between gap-sm">
-                      <span className="min-w-0 truncate text-body-sm font-semibold text-foreground">{row.title}</span>
-                      <span className="shrink-0 text-label-sm text-text-muted">{row.when}</span>
+              {activityOn && activityRows
+                ? activityRows.map((row) => {
+                    const visual = activityVisual(row.kind);
+                    return (
+                      <div key={`${row.kind}-${row.occurred_at}-${row.title}`} className="flex items-start gap-sm">
+                        <span
+                          className={`inline-flex h-logo w-logo shrink-0 items-center justify-center rounded-md border ${
+                            visual.iconTone === "review"
+                              ? "border-status-review-border bg-status-review-bg text-status-review"
+                              : "border-primary-border bg-primary-subtle text-primary"
+                          }`}
+                        >
+                          <Icon name={visual.icon} size="sm" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-sm">
+                            <span className="min-w-0 truncate text-body-sm font-semibold text-foreground">{row.title}</span>
+                            <span className="shrink-0 text-label-sm text-text-muted">{formatWhen(row.occurred_at)}</span>
+                          </div>
+                          <p className="text-label-sm text-text-muted">{row.detail}</p>
+                        </div>
+                      </div>
+                    );
+                  })
+                : sample.activity.map((row) => (
+                    <div key={row.title} className="flex items-start gap-sm">
+                      <span
+                        className={`inline-flex h-logo w-logo shrink-0 items-center justify-center rounded-md border ${
+                          row.iconTone === "review"
+                            ? "border-status-review-border bg-status-review-bg text-status-review"
+                            : "border-primary-border bg-primary-subtle text-primary"
+                        }`}
+                      >
+                        <Icon name={row.icon} size="sm" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-sm">
+                          <span className="min-w-0 truncate text-body-sm font-semibold text-foreground">{row.title}</span>
+                          <span className="shrink-0 text-label-sm text-text-muted">{row.when}</span>
+                        </div>
+                        <p className="text-label-sm text-text-muted">
+                          {row.detail}{" "}
+                          {row.emphasis ? <strong className="font-semibold text-primary">{row.emphasis}</strong> : null}
+                        </p>
+                      </div>
                     </div>
-                    <p className="text-label-sm text-text-muted">
-                      {row.detail}{" "}
-                      {row.emphasis ? <strong className="font-semibold text-primary">{row.emphasis}</strong> : null}
-                    </p>
-                  </div>
-                </div>
-              ))}
+                  ))}
             </div>
           </Card>
         </div>
@@ -794,10 +1068,9 @@ export function OverviewSection() {
                     label={`${Math.round(topic.recent_accuracy * 100)}% Accuracy`}
                   />
                 </div>
-                {/* BACKEND_GAP(overview-12) */}
-                <SoonButton variant="secondary" className="shrink-0 disabled:opacity-100">
+                <Button variant="secondary" className="shrink-0" onClick={() => void practiceTopic(topic)}>
                   Practice
-                </SoonButton>
+                </Button>
               </div>
             )) ??
               sample.weak.map((topic) => (
@@ -805,7 +1078,6 @@ export function OverviewSection() {
                   <div className="min-w-0">
                     <p className="text-body-md font-semibold text-foreground">{topic.title}</p>
                     <p className="text-label-sm text-text-muted">{topic.subject}</p>
-                    {/* BACKEND_GAP(overview-12) */}
                     <Badge className="mt-xs rounded-md" tone={topic.tone} label={topic.accuracy} />
                   </div>
                   <SoonButton variant="secondary" className="shrink-0 disabled:opacity-100">

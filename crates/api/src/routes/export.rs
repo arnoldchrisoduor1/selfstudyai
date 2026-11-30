@@ -21,6 +21,7 @@ pub async fn export_data(
     })
     .await?;
     let subjects: Vec<Subject> = subjects;
+    crate::audit::record(&state, &headers, user.as_ref().map(|u| u.user_id.clone()), "export", None).await;
     Ok(Json(serde_json::json!({
         "exported_at": state.store.clock().now_rfc3339(),
         "user_id": user.as_ref().map(|u| u.user_id.clone()),

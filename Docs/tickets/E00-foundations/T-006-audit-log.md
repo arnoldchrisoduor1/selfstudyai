@@ -5,7 +5,7 @@ epic: E00-foundations
 priority: P2
 size: M
 phase: 1
-status: todo
+status: done
 blocked_by: [T-001, T-002]
 gaps: []
 screens: []
@@ -116,11 +116,11 @@ A read API, retention or deletion of old rows, and auditing every study mutation
 
 ## Definition of done
 
-- [ ] Migration applies and drops `audit_log` on `down`
-- [ ] No public audit route to document; architecture doc lists the actions
-- [ ] Auth and export tests green
-- [ ] No placeholder or gap row
-- [ ] Flag `audit_log` default off
+- [x] Migration applies and drops `audit_log` on `down`
+- [x] No public audit route to document; architecture doc lists the actions
+- [x] Auth and export tests green
+- [x] No placeholder or gap row
+- [x] Flag `audit_log` default off
 
 ## Open questions
 

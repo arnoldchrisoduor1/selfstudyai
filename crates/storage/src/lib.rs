@@ -5,6 +5,16 @@ mod content_repos;
 mod credits_repos;
 mod entities;
 mod error;
+mod foundations;
+pub mod fixtures;
+mod jobs;
+mod audit;
+mod outbox;
+mod phase2;
+mod phase3;
+mod phase4;
+mod phase5;
+mod seed;
 mod learning_repos;
 mod migrator;
 mod question_repos;
@@ -12,6 +22,7 @@ mod repos;
 mod sync_engine;
 mod sync_meta;
 mod tenant;
+mod tutor_repos;
 mod vector;
 
 pub use content_repos::{
@@ -19,6 +30,14 @@ pub use content_repos::{
     SearchRepository, SourceRepository, TopicRepository,
 };
 pub use error::StorageError;
+pub use foundations::IdempotencyClaim;
+pub use jobs::StoredJob;
+pub use outbox::OutboxRow;
+pub use phase2::{ImportRow, SourceStage};
+pub use phase3::{AttemptFact, GoldFact, ReviewFact, TopicFact};
+pub use phase4::InferenceModeRow;
+pub use phase5::{CreditPlanRow, SyncCursorRow};
+pub use seed::{LocalSeed, SeedCounts};
 pub use learning_repos::{
     ActivityIncrement, CardStateRepository, DailyActivityRepository, FinalTestRepository,
     IntegrityEventRepository, LearningSettingsRepository, NewFinalTestRow, NewPointsLedgerRow,
@@ -30,6 +49,10 @@ pub use question_repos::{
 };
 pub use auth_repos::{AuthRepository, SESSION_KIND_BEARER, SESSION_KIND_COOKIE, TOKEN_KIND_RESET, TOKEN_KIND_VERIFY};
 pub use credits_repos::CreditsRepository;
+pub use tutor_repos::{
+    NewTutorSession, TutorChunkRow, TutorMessageRow, TutorRepository, TutorSessionRow,
+    TutorTopicRunRow,
+};
 pub use repos::{LocalProfileRepository, SettingRepository, SubjectRepository};
 pub use sync_engine::SyncEngine;
 pub use tenant::{tenant_user_id, with_tenant_user, user_id_condition};

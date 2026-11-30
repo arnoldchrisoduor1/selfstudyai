@@ -30,7 +30,7 @@ pub async fn sign_up(
         return Err(ApiError::Invalid("email already registered"));
     }
     let password_hash =
-        hash_password(&body.password).map_err(|msg| ApiError::InvalidOwned(msg))?;
+        hash_password(&body.password).map_err(ApiError::InvalidOwned)?;
     let user = state.store.create_user(&body.email, &password_hash).await?;
     let token = random_token();
     let expires = (Utc::now() + Duration::hours(24)).to_rfc3339();
@@ -90,6 +90,14 @@ pub async fn sign_in(
             &expires,
         )
         .await?;
+    crate::audit::record(
+        &state,
+        &headers,
+        Some(user.id.clone()),
+        "sign_in",
+        Some(session.id.clone()),
+    )
+    .await;
     if is_desktop {
         return Ok((
             StatusCode::OK,
@@ -183,7 +191,7 @@ pub async fn confirm_password_reset(
         return Err(ApiError::Invalid("invalid or expired token"));
     };
     let password_hash =
-        hash_password(&body.new_password).map_err(|msg| ApiError::InvalidOwned(msg))?;
+        hash_password(&body.new_password).map_err(ApiError::InvalidOwned)?;
     state.store.update_password_hash(&user_id, &password_hash).await?;
     state.store.revoke_all_sessions(&user_id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -195,6 +203,14 @@ pub async fn logout(
 ) -> Result<impl IntoResponse, ApiError> {
     let user = current_user(&state, &headers).await?;
     state.store.revoke_session(&user.session_id).await?;
+    crate::audit::record(
+        &state,
+        &headers,
+        Some(user.user_id.clone()),
+        "logout",
+        Some(user.session_id.clone()),
+    )
+    .await;
     let cookie = Cookie::build((SESSION_COOKIE, ""))
         .http_only(true)
         .secure(state.secure_cookies)
@@ -214,6 +230,14 @@ pub async fn logout_all(
 ) -> Result<StatusCode, ApiError> {
     let user = current_user(&state, &headers).await?;
     state.store.revoke_all_sessions(&user.user_id).await?;
+    crate::audit::record(
+        &state,
+        &headers,
+        Some(user.user_id.clone()),
+        "logout_all",
+        None,
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -222,6 +246,14 @@ pub async fn delete_account(
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
     let user = current_user(&state, &headers).await?;
+    crate::audit::record(
+        &state,
+        &headers,
+        Some(user.user_id.clone()),
+        "delete_account",
+        Some(user.user_id.clone()),
+    )
+    .await;
     state.store.revoke_all_sessions(&user.user_id).await?;
     state.store.delete_user(&user.user_id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -237,5 +269,13 @@ pub async fn link_local_data(
         return Err(ApiError::Invalid("confirmation required"));
     }
     let rows = state.store.assign_local_rows_to_user(&user.user_id).await?;
+    crate::audit::record(
+        &state,
+        &headers,
+        Some(user.user_id.clone()),
+        "link_local",
+        None,
+    )
+    .await;
     Ok(Json(serde_json::json!({ "rows_linked": rows })))
 }

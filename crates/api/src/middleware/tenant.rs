@@ -3,6 +3,7 @@ use storage::with_tenant_user;
 
 use crate::middleware::auth::AuthUser;
 
+#[allow(dead_code)]
 pub async fn tenant_scope(req: axum::http::Request<Body>, next: Next) -> Response {
     let user_id = req
         .extensions()

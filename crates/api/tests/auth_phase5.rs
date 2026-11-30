@@ -1,7 +1,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Arc;
 use storage::connect;
 use tower::ServiceExt;
@@ -17,6 +17,15 @@ async fn app_with_email(email: Arc<ConsoleSender>) -> axum::Router {
 
 async fn app() -> axum::Router {
     app_with_email(Arc::new(ConsoleSender::new())).await
+}
+
+async fn app_and_store() -> (axum::Router, storage::Store) {
+    let store = connect("sqlite::memory:").await.expect("db");
+    let state = AppState::new(store.clone(), "data/files".into(), 1024);
+    (
+        router(state, &["http://localhost:3000".into()]),
+        store,
+    )
 }
 
 async fn response_json(res: axum::response::Response) -> Value {
@@ -175,6 +184,160 @@ async fn subject_isolation_between_users() {
     let res = app.oneshot(list_b).await.unwrap();
     let body = response_json(res).await;
     assert!(body.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn credits_plan_flag_off_balance_shape() {
+    let app = app().await;
+    sign_up(&app, "plan-off@example.com", "password-long-enough").await;
+    let cookie = sign_in_cookie(&app, "plan-off@example.com", "password-long-enough").await;
+    let balance = Request::builder()
+        .method("GET")
+        .uri("/credits/balance")
+        .header("cookie", &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(balance).await.unwrap();
+    let body = response_json(res).await;
+    assert!(body.get("tier").is_none());
+    assert!(body.get("auto_reload").is_none());
+}
+
+#[tokio::test]
+async fn credits_plan_balance_ledger_and_csv() {
+    use storage::{AuthRepository, CreditsRepository, StudySessionRepository, SubjectRepository, with_tenant_user};
+    use study_core::{CreditKind, NewStudySession, NewSubject, SessionScope};
+
+    let (app, store) = app_and_store().await;
+    store.set_install_flag("credits_plan", true).await.unwrap();
+
+    let _ = sign_up(&app, "plan@example.com", "password-long-enough").await;
+    let user_id = store
+        .find_user_by_email("plan@example.com")
+        .await
+        .unwrap()
+        .unwrap()
+        .0
+        .id;
+    let cookie = sign_in_cookie(&app, "plan@example.com", "password-long-enough").await;
+
+    let subject = with_tenant_user(
+        Some(user_id.clone()),
+        SubjectRepository::create_subject(
+            &store,
+            NewSubject {
+                name: "Consensus".into(),
+                description: None,
+                category: None,
+                level: None,
+                archived: false,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let session = with_tenant_user(
+        Some(user_id.clone()),
+        StudySessionRepository::create_session(
+            &store,
+            NewStudySession {
+                subject_id: subject.id.clone(),
+                scope: SessionScope {
+                    source_ids: vec![],
+                    topic_ids: vec![],
+                    question_ids: vec![],
+                },
+                grounding_mode: "notes".into(),
+                burst_size: Some(5),
+                mode: Some("review_due".into()),
+            },
+            5,
+        ),
+    )
+    .await
+    .unwrap();
+    let reference = format!("session:{}:burst:1", session.id);
+    store
+        .append_entry(&user_id, -3, CreditKind::Usage, Some(reference))
+        .await
+        .unwrap();
+    store
+        .append_entry(&user_id, 50, CreditKind::Topup, Some("mock:ref".into()))
+        .await
+        .unwrap();
+    let balance = Request::builder()
+        .method("GET")
+        .uri("/credits/balance")
+        .header("cookie", &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(balance).await.unwrap();
+    let body = response_json(res).await;
+    assert_eq!(body["tier"], "prepaid");
+    assert!(body["reset_at"].is_null());
+    assert_eq!(body["auto_reload"]["enabled"], false);
+
+    let ledger = Request::builder()
+        .method("GET")
+        .uri("/credits/ledger")
+        .header("cookie", &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(ledger).await.unwrap();
+    let rows = response_json(res).await;
+    let usage = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "usage")
+        .unwrap();
+    assert_eq!(usage["title"], "Chapter practice generation");
+    assert_eq!(usage["detail"], "Consensus");
+    let topup = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "topup")
+        .unwrap();
+    assert_eq!(topup["title"], "Top-up");
+    assert!(topup["detail"].is_null());
+
+    let csv_off = Request::builder()
+        .method("GET")
+        .uri("/credits/ledger.csv")
+        .header("cookie", &cookie)
+        .body(Body::empty())
+        .unwrap();
+    store.set_install_flag("credits_plan", false).await.unwrap();
+    let res = app.clone().oneshot(csv_off).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    store.set_install_flag("credits_plan", true).await.unwrap();
+
+    let csv = Request::builder()
+        .method("GET")
+        .uri("/credits/ledger.csv")
+        .header("cookie", &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(csv).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let first = text.lines().next().unwrap();
+    assert_eq!(first, "created_at,kind,amount,title,detail,reference");
+    assert!(!text.contains("ip"));
+
+    let reload_bad = Request::builder()
+        .method("PUT")
+        .uri("/credits/auto-reload")
+        .header("content-type", "application/json")
+        .header("cookie", &cookie)
+        .body(Body::from(
+            json!({ "enabled": true, "threshold": null, "amount": null }).to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(reload_bad).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

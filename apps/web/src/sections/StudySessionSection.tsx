@@ -12,15 +12,19 @@ import { QuestionCard } from "@self-study/ui/QuestionCard";
 import { useToast } from "@self-study/ui/useToast";
 
 import {
+  buryCard,
   endSession,
   fetchBurst,
   flagQuestion,
+  listFlags,
   overrideGrade,
+  previewIntervals,
   submitAnswer,
   toggleGold,
   type AnswerResponse,
   type BurstResponse,
   type QuestionPublic,
+  type RatingIntervals,
 } from "@/lib/api-client";
 import { setActiveSessionId } from "@/lib/active-session";
 
@@ -43,6 +47,8 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
   const [localAnswered, setLocalAnswered] = useState<string[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [startedAt, setStartedAt] = useState(() => Date.now());
+  const [ratingsOn, setRatingsOn] = useState(false);
+  const [intervals, setIntervals] = useState<RatingIntervals | null>(null);
 
   const loadBurst = useCallback(() => {
     setStatus("loading");
@@ -66,6 +72,12 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
     loadBurst();
   }, [loadBurst]);
 
+  useEffect(() => {
+    listFlags()
+      .then((body) => setRatingsOn(body.flags.flashcard_ratings === true))
+      .catch(() => setRatingsOn(false));
+  }, []);
+
   const unanswered = useMemo(() => {
     if (!burst) return [] as QuestionPublic[];
     const answered = new Set(localAnswered);
@@ -82,7 +94,26 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
 
   const answeredCount = localAnswered.length;
 
-  async function onSubmit() {
+  useEffect(() => {
+    if (!ratingsOn || !current || feedback) {
+      setIntervals(null);
+      return;
+    }
+    let cancelled = false;
+    setIntervals(null);
+    previewIntervals(sessionId, current.id)
+      .then((body) => {
+        if (!cancelled) setIntervals(body.intervals);
+      })
+      .catch(() => {
+        if (!cancelled) setIntervals(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ratingsOn, current, feedback, sessionId]);
+
+  async function onSubmit(rating?: string) {
     if (!current) return;
     try {
       const result = await submitAnswer(sessionId, {
@@ -90,6 +121,7 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
         selected_option: current.kind === "mcq" ? selected ?? undefined : undefined,
         answer_text: current.kind === "written" ? written : undefined,
         time_taken_ms: Date.now() - startedAt,
+        rating,
       });
       setActiveId(current.id);
       setFeedback(result);
@@ -107,6 +139,18 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
       push("Grade overridden", "success");
     } catch {
       push("Could not override grade", "error");
+    }
+  }
+
+  async function onBury() {
+    if (!current) return;
+    try {
+      await buryCard(current.id);
+      setLocalAnswered((prev) => (prev.includes(current.id) ? prev : [...prev, current.id]));
+      push("Buried until tomorrow", "success");
+      nextQuestion();
+    } catch {
+      push("Could not bury card", "error");
     }
   }
 
@@ -215,15 +259,33 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
       </QuestionCard>
 
       {!feedback ? (
-        <Button
-          onClick={onSubmit}
-          data-testid="submit-answer"
-          disabled={
-            current.kind === "mcq" ? !selected : written.trim().length === 0
-          }
-        >
-          Submit answer
-        </Button>
+        ratingsOn ? (
+          <div className="flex flex-wrap gap-md">
+            {(["again", "hard", "good", "easy"] as const).map((rating) => (
+              <Button
+                key={rating}
+                onClick={() => onSubmit(rating)}
+                data-testid={`rate-${rating}`}
+                disabled={
+                  !intervals || (current.kind === "mcq" ? !selected : written.trim().length === 0)
+                }
+              >
+                {rating} {intervals ? `${intervals[rating]}d` : ""}
+              </Button>
+            ))}
+            <Button variant="secondary" onClick={onBury} data-testid="bury-card">
+              Bury
+            </Button>
+          </div>
+        ) : (
+          <Button
+            onClick={() => onSubmit()}
+            data-testid="submit-answer"
+            disabled={current.kind === "mcq" ? !selected : written.trim().length === 0}
+          >
+            Submit answer
+          </Button>
+        )
       ) : (
         <>
           <FeedbackPanel

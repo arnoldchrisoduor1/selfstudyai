@@ -8,6 +8,7 @@ import { SyncStatusChip } from "@self-study/ui/SyncStatusChip";
 
 import { useAuth } from "@/hooks/useAuth";
 import { useSync } from "@/hooks/useSync";
+import { ThemeSwitch } from "@/components/ThemeSwitch";
 import { getActiveSessionId } from "@/lib/active-session";
 import { getCreditsBalance } from "@/lib/api-client";
 import { basePath } from "@/lib/nav";
@@ -101,6 +102,7 @@ export function ShellTopBar() {
           <Icon name="search" />
         </Button>
       )}
+      <ThemeSwitch />
       <div className={searchOpen ? "hidden md:contents" : "contents"}>
           <Button
             type="button"

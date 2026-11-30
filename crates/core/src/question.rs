@@ -586,6 +586,8 @@ pub struct StudySession {
 pub struct SessionScope {
     pub source_ids: Vec<String>,
     pub topic_ids: Vec<String>,
+    #[serde(default)]
+    pub question_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -599,6 +601,15 @@ pub struct NewStudySession {
 
 impl NewStudySession {
     pub fn normalized(self) -> Result<Self, &'static str> {
+        let cap = if self.mode.as_deref() == Some("review_due") {
+            500
+        } else {
+            20
+        };
+        self.normalized_capped(cap)
+    }
+
+    pub fn normalized_capped(self, cap: u32) -> Result<Self, &'static str> {
         let subject_id = trimmed(self.subject_id);
         if subject_id.is_empty() {
             return Err("subject_id required");
@@ -607,8 +618,12 @@ impl NewStudySession {
             .as_str()
             .to_owned();
         if let Some(size) = self.burst_size {
-            if !(1..=20).contains(&size) {
-                return Err("burst_size must be 1..=20");
+            if !(1..=cap).contains(&size) {
+                return Err(if cap > 20 {
+                    "burst_size must be 1..=500"
+                } else {
+                    "burst_size must be 1..=20"
+                });
             }
         }
         let mode = match self.mode {
@@ -628,6 +643,13 @@ impl NewStudySession {
                 topic_ids: self
                     .scope
                     .topic_ids
+                    .into_iter()
+                    .map(trimmed)
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                question_ids: self
+                    .scope
+                    .question_ids
                     .into_iter()
                     .map(trimmed)
                     .filter(|s| !s.is_empty())
@@ -683,6 +705,8 @@ pub struct SubmitAnswer {
     pub answer_text: Option<String>,
     pub selected_option: Option<String>,
     pub time_taken_ms: Option<i64>,
+    #[serde(default)]
+    pub rating: Option<String>,
 }
 
 impl SubmitAnswer {
@@ -696,6 +720,7 @@ impl SubmitAnswer {
             answer_text: optional_text(self.answer_text),
             selected_option: optional_text(self.selected_option),
             time_taken_ms: self.time_taken_ms,
+            rating: optional_text(self.rating),
         })
     }
 }

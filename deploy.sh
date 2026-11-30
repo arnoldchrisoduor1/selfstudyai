@@ -21,15 +21,46 @@ need_docker() {
   command -v docker >/dev/null || { echo "docker missing locally"; exit 1; }
 }
 
+export_extra_ca() {
+  local dest="$ROOT/infra/certs/extra-root.crt"
+  mkdir -p "$ROOT/infra/certs"
+  local win
+  win="$(cygpath -w "$dest")"
+  powershell.exe -NoProfile -Command "
+    \$certs = @(Get-ChildItem -Path Cert:\LocalMachine\Root, Cert:\CurrentUser\Root | Where-Object { \$_.Subject -match 'Avast Web/Mail Shield' })
+    if (\$certs.Count -eq 0) { Set-Content -Path '$win' -Value '' -Encoding ascii; exit 0 }
+    \$blocks = foreach (\$c in \$certs) {
+      \$b64 = [Convert]::ToBase64String(\$c.RawData, 'InsertLineBreaks')
+      \"-----BEGIN CERTIFICATE-----\`r\`n\$b64\`r\`n-----END CERTIFICATE-----\"
+    }
+    Set-Content -Path '$win' -Value (\$blocks -join \"\`r\`n\") -Encoding ascii
+  "
+  if [[ ! -s "$dest" ]]; then
+    echo "no Avast root exported; docker cargo TLS may fail"
+  else
+    echo "exported extra CA -> $dest"
+  fi
+}
+
 build_local() {
   need_docker
+  command -v npm >/dev/null || { echo "npm missing"; exit 1; }
+  export_extra_ca
   echo "build api image $API_IMAGE"
   docker build -f "$ROOT/infra/Dockerfile.api" -t "$API_IMAGE" "$ROOT"
-  echo "build web image $WEB_IMAGE (api=$API_DOMAIN)"
-  docker build -f "$ROOT/infra/Dockerfile.web" \
-    --build-arg NEXT_PUBLIC_API_BASE_URL="https://${API_DOMAIN}" \
-    --build-arg NEXT_PUBLIC_BASE_PATH= \
-    -t "$WEB_IMAGE" "$ROOT"
+  echo "build web on host (api=$API_DOMAIN)"
+  (
+    cd "$ROOT"
+    export NEXT_PUBLIC_API_BASE_URL="https://${API_DOMAIN}"
+    export NEXT_PUBLIC_BASE_PATH=
+    # Node uses its own CA bundle, not the Windows store, so Avast's re-signed
+    # Google Fonts cert fails next/font unless this root is added.
+    export NODE_EXTRA_CA_CERTS="$(cygpath -w "$ROOT/infra/certs/extra-root.crt")"
+    npm ci
+    npm run build -w @self-study/web
+  )
+  echo "pack web image $WEB_IMAGE"
+  docker build -f "$ROOT/infra/Dockerfile.web.prebuilt" -t "$WEB_IMAGE" "$ROOT"
   echo "local images ready"
 }
 
@@ -48,30 +79,7 @@ check_ssl() {
     | openssl x509 -noout -subject -ext subjectAltName 2>/dev/null || echo "no tls yet for $API_DOMAIN"
 }
 
-build_on_server() {
-  echo "pack source (no target, node_modules, git, data)"
-  local pack="${TMPDIR:-/tmp}/selfstudy-src.tgz"
-  tar -C "$ROOT" \
-    --exclude=target \
-    --exclude=node_modules \
-    --exclude=.git \
-    --exclude=data \
-    --exclude=.next \
-    --exclude=out \
-    --exclude=test-results \
-    --exclude=playwright-report \
-    --exclude=tmp-phase4-data \
-    --exclude=target-ingest \
-    -czf "$pack" .
-  ssh_cmd "mkdir -p '$REMOTE_DIR/src'"
-  scp -o BatchMode=yes "$pack" "$SSH_HOST:$REMOTE_DIR/src.tgz"
-  ssh_cmd "tar -xzf '$REMOTE_DIR/src.tgz' -C '$REMOTE_DIR/src'"
-  echo "docker build on server"
-  ssh_cmd "cd '$REMOTE_DIR/src' && docker build -f infra/Dockerfile.api -t '$API_IMAGE' . && docker build -f infra/Dockerfile.web --build-arg NEXT_PUBLIC_API_BASE_URL='https://${API_DOMAIN}' --build-arg NEXT_PUBLIC_BASE_PATH= -t '$WEB_IMAGE' ."
-}
-
 transfer_and_up() {
-  if [[ "${DEPLOY_BUILD:-server}" == "local" ]]; then
   need_docker
   echo "save images"
   docker save -o "$TAR" "$API_IMAGE" "$WEB_IMAGE"
@@ -82,12 +90,6 @@ transfer_and_up() {
   scp -o BatchMode=yes "$ROOT/deploy/nginx/ssai.conf" "$SSH_HOST:/etc/nginx/sites-available/ssai"
   echo "load + compose up"
   ssh_cmd "docker load -i '$REMOTE_DIR/images.tar' && cd '$REMOTE_DIR' && docker compose -f docker-compose.prod.yml up -d"
-  else
-  build_on_server
-  scp -o BatchMode=yes "$ROOT/docker-compose.prod.yml" "$SSH_HOST:$REMOTE_DIR/docker-compose.prod.yml"
-  scp -o BatchMode=yes "$ROOT/deploy/nginx/ssai.conf" "$SSH_HOST:/etc/nginx/sites-available/ssai"
-  ssh_cmd "cd '$REMOTE_DIR' && docker compose -f docker-compose.prod.yml up -d"
-  fi
   echo "nginx site"
   ssh_cmd 'ln -sfn /etc/nginx/sites-available/ssai /etc/nginx/sites-enabled/ssai && nginx -t && systemctl reload nginx'
   issue_certs
@@ -136,9 +138,7 @@ verify_remote() {
 
 do_all() {
   test_ssh
-  if [[ "${DEPLOY_BUILD:-server}" == "local" ]]; then
-    build_local
-  fi
+  build_local
   transfer_and_up
   verify_remote
 }
@@ -155,7 +155,7 @@ Self Study deploy
   3  check ssl certificates
   4  transfer, start containers, nginx, certs
   5  verify containers, ssh, certs, http
-  6  everything (ssh, build on server, start, nginx, certs, verify)
+  6  everything (ssh, build locally, transfer, nginx, certs, verify)
   q  quit
 EOF
   read -r -p "> " choice
@@ -179,6 +179,6 @@ case "${1:-menu}" in
   up) transfer_and_up ;;
   verify) verify_remote ;;
   all) do_all ;;
-  server) test_ssh; transfer_and_up; verify_remote ;;
-  *) echo "use: deploy.sh [menu|build|ssh|ssl|up|verify|all|server]"; exit 1 ;;
+  server) echo "server builds disabled; building locally then deploying"; do_all ;;
+  *) echo "use: deploy.sh [menu|build|ssh|ssl|up|verify|all]"; exit 1 ;;
 esac

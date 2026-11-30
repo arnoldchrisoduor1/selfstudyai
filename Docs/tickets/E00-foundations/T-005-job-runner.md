@@ -5,7 +5,7 @@ epic: E00-foundations
 priority: P1
 size: M
 phase: 1
-status: todo
+status: done
 blocked_by: [T-001, T-002, T-003]
 gaps: []
 screens: []
@@ -133,11 +133,11 @@ Named stages, cancel, retry, OCR, and DOCX (`hint-ingest-stages`, capability C10
 
 ## Definition of done
 
-- [ ] `jobs` migration applies and drops on `down`
-- [ ] `GET /jobs/{id}` is in the OpenAPI document
-- [ ] Ingest tests green for flag off and flag on
-- [ ] No placeholder or gap row
-- [ ] Flag `jobs` default off
+- [x] `jobs` migration applies and drops on `down`
+- [x] `GET /jobs/{id}` is in the OpenAPI document
+- [x] Ingest tests green for flag off and flag on
+- [x] No placeholder or gap row
+- [x] Flag `jobs` default off
 
 ## Open questions
 

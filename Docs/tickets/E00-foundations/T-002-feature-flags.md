@@ -5,7 +5,7 @@ epic: E00-foundations
 priority: P0
 size: M
 phase: 1
-status: todo
+status: done
 blocked_by: []
 gaps: []
 screens: []

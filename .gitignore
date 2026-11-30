@@ -1,12 +1,14 @@
 # Rust
 /target/
 **/*.rs.bk
+/vendor/
 
 # Env / secrets
 .env
 .env.local
 .env.prod
 *.pem
+/infra/certs/
 
 # Local sqlite
 /data/

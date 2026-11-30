@@ -183,7 +183,13 @@ pub trait StudySessionRepository: Send + Sync {
     async fn create_session(&self, input: NewStudySession, burst_size: u32) -> Result<StudySession, StorageError>;
     async fn get_session(&self, id: &str) -> Result<Option<StudySession>, StorageError>;
     async fn list_open_sessions(&self, subject_id: &str) -> Result<Vec<StudySession>, StorageError>;
+    async fn list_finished_sessions(&self, subject_id: Option<&str>) -> Result<Vec<StudySession>, StorageError>;
     async fn end_session(&self, id: &str) -> Result<Option<StudySession>, StorageError>;
+    async fn update_session_scope(
+        &self,
+        id: &str,
+        scope: serde_json::Value,
+    ) -> Result<Option<StudySession>, StorageError>;
     async fn add_session_questions(
         &self,
         session_id: &str,
@@ -348,7 +354,6 @@ impl QuestionRepository for Store {
             version,
             deleted_at,
             created_at: Set(created_at),
-            ..Default::default()
         };
         let inserted = model.insert(&self.db).await.map_err(map_query)?;
         question_from(inserted)
@@ -457,7 +462,12 @@ impl StudySessionRepository for Store {
         input: NewStudySession,
         burst_size: u32,
     ) -> Result<StudySession, StorageError> {
-        let input = input.normalized().map_err(StorageError::Invalid)?;
+        let cap = if input.mode.as_deref() == Some("review_due") {
+            500
+        } else {
+            20
+        };
+        let input = input.normalized_capped(cap).map_err(StorageError::Invalid)?;
         let id = new_id();
         let started_at = self.now();
         let scope = serde_json::to_string(&input.scope)
@@ -502,6 +512,17 @@ impl StudySessionRepository for Store {
         rows.into_iter().map(session_from).collect()
     }
 
+    async fn list_finished_sessions(&self, subject_id: Option<&str>) -> Result<Vec<StudySession>, StorageError> {
+        let mut query = study_session::Entity::find()
+            .filter(study_session::Column::EndedAt.is_not_null())
+            .order_by_desc(study_session::Column::EndedAt);
+        if let Some(subject) = subject_id {
+            query = query.filter(study_session::Column::SubjectId.eq(subject));
+        }
+        let rows = query.all(&self.db).await.map_err(map_query)?;
+        rows.into_iter().map(session_from).collect()
+    }
+
     async fn end_session(&self, id: &str) -> Result<Option<StudySession>, StorageError> {
         let Some(existing) = study_session::Entity::find_by_id(id)
             .one(&self.db)
@@ -512,6 +533,26 @@ impl StudySessionRepository for Store {
         };
         let mut active: study_session::ActiveModel = existing.into();
         active.ended_at = Set(Some(self.now()));
+        let updated = active.update(&self.db).await.map_err(map_query)?;
+        Ok(Some(session_from(updated)?))
+    }
+
+    async fn update_session_scope(
+        &self,
+        id: &str,
+        scope: serde_json::Value,
+    ) -> Result<Option<StudySession>, StorageError> {
+        let Some(existing) = study_session::Entity::find_by_id(id)
+            .one(&self.db)
+            .await
+            .map_err(map_query)?
+        else {
+            return Ok(None);
+        };
+        let encoded = serde_json::to_string(&scope)
+            .map_err(|_| StorageError::Invalid("scope serialize failed"))?;
+        let mut active: study_session::ActiveModel = existing.into();
+        active.scope = Set(encoded);
         let updated = active.update(&self.db).await.map_err(map_query)?;
         Ok(Some(session_from(updated)?))
     }

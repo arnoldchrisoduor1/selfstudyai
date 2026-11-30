@@ -8,17 +8,35 @@ mod auth;
 mod clock;
 mod credits;
 mod id;
+mod job;
 mod learning;
+mod outbox;
+mod page;
 mod question;
 mod sync;
+pub mod tutor;
+pub mod tz;
 
 pub use auth::*;
 pub use clock::*;
 pub use credits::*;
 pub use id::new_id;
+pub use job::Job;
+pub use outbox::{
+    EVENT_POINTS_AWARDED, EVENT_QUESTION_ANSWERED, EVENT_QUESTION_GOLD_CHANGED,
+    EVENT_SOURCE_INGESTED, EVENT_TEST_SUBMITTED,
+};
+pub use page::Page;
 pub use learning::*;
 pub use question::*;
 pub use sync::*;
+pub use tutor::{
+    clip_tutor_points, covers_index, inherit_question_provenance, transition, transition_with_again,
+    TutorAction, TutorEffect, TutorProvenance, TutorSettings, ATTEMPT_SOURCE_TUTOR,
+    SETTING_TUTOR_CHECK_EVERY, SETTING_TUTOR_CHUNK_WORDS, SETTING_TUTOR_DAILY_POINTS_CAP,
+    SETTING_TUTOR_IDLE_DAYS, SETTING_TUTOR_MAX_DEPTH, SETTING_TUTOR_MAX_RETEACH,
+    SETTING_TUTOR_APPLICATION_THRESHOLD, SETTING_TUTOR_SESSION_CREDIT_CAP,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +83,9 @@ pub struct Subject {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
+    pub category: Option<String>,
+    pub level: Option<String>,
+    pub archived: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -73,6 +94,12 @@ pub struct Subject {
 pub struct NewSubject {
     pub name: String,
     pub description: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub level: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 impl NewSubject {
@@ -84,8 +111,22 @@ impl NewSubject {
         Ok(Self {
             name,
             description: optional_text(self.description),
+            category: bounded_label(self.category)?,
+            level: bounded_label(self.level)?,
+            archived: self.archived,
         })
     }
+}
+
+fn bounded_label(value: Option<String>) -> Result<Option<String>, &'static str> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let text = raw.trim().to_owned();
+    if text.is_empty() || text.chars().count() > 64 {
+        return Err("label must be 1..=64 characters");
+    }
+    Ok(Some(text))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +245,9 @@ pub struct Source {
     pub error: Option<String>,
     pub progress: i32,
     pub needs_reembed: bool,
+    pub bytes: i64,
+    pub page_count: Option<i32>,
+    pub author: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

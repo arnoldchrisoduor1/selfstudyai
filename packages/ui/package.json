@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
+    "./ActionBar": "./src/ActionBar.tsx",
     "./AppShell": "./src/AppShell.tsx",
     "./AnswerEditor": "./src/AnswerEditor.tsx",
     "./Badge": "./src/Badge.tsx",
@@ -13,6 +14,7 @@
     "./ChartFrame": "./src/ChartFrame.tsx",
     "./Checkbox": "./src/Checkbox.tsx",
     "./CitationList": "./src/CitationList.tsx",
+    "./ContentChunk": "./src/ContentChunk.tsx",
     "./DataTable": "./src/DataTable.tsx",
     "./Drawer": "./src/Drawer.tsx",
     "./EmptyState": "./src/EmptyState.tsx",
@@ -28,10 +30,13 @@
     "./Input": "./src/Input.tsx",
     "./IntegrityBanner": "./src/IntegrityBanner.tsx",
     "./Loader": "./src/Loader.tsx",
+    "./MessageList": "./src/MessageList.tsx",
     "./Modal": "./src/Modal.tsx",
     "./OptionList": "./src/OptionList.tsx",
     "./PageHeader": "./src/PageHeader.tsx",
     "./ProgressBar": "./src/ProgressBar.tsx",
+    "./ProgressRail": "./src/ProgressRail.tsx",
+    "./ProvenanceBadge": "./src/ProvenanceBadge.tsx",
     "./ProgressRing": "./src/ProgressRing.tsx",
     "./SettingRow": "./src/SettingRow.tsx",
     "./Skeleton": "./src/Skeleton.tsx",
@@ -68,9 +73,11 @@
   },
   "dependencies": {
     "clsx": "^2.1.1",
+    "katex": "^0.16.22",
     "tailwind-merge": "^2.5.4"
   },
   "devDependencies": {
+    "@types/katex": "^0.16.7",
     "@types/react": "^18.3.12",
     "tailwindcss": "^3.4.15",
     "typescript": "^5.6.3"

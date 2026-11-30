@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use learning::{FsrsScheduler, Scheduler};
 use storage::Store;
@@ -28,6 +29,8 @@ pub struct AppState {
     pub secure_cookies: bool,
     pub credits_daily_cap: i64,
     pub cloud_ai_enabled: bool,
+    pub allow_private_url_fetch: Arc<AtomicBool>,
+    pub ingest_cancel_stage: Arc<StdMutex<Option<String>>>,
 }
 
 impl AppState {
@@ -77,6 +80,8 @@ impl AppState {
             cloud_ai_enabled: std::env::var("CLOUD_AI_API_KEY")
                 .map(|v| !v.trim().is_empty())
                 .unwrap_or(false),
+            allow_private_url_fetch: Arc::new(AtomicBool::new(false)),
+            ingest_cancel_stage: Arc::new(StdMutex::new(None)),
         }
     }
 

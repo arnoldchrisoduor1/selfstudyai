@@ -1,8 +1,7 @@
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use learning::{
-    calculate_points, classify_integrity, compute_streak, earns_test_bonus, format_due,
-    level_from_points, local_date, order_due_queue, overdue_days, parse_fixed_offset_secs,
-    schedule_with_clock, score_to_rating, PointsInput,
+    calculate_points, classify_integrity, compute_streak, day_start_utc, earns_test_bonus, format_due,
+    level_from_points, local_date, order_due_queue, overdue_days, score_to_rating, PointsInput,
 };
 use questions::strip_answer_fields;
 use serde::Serialize;
@@ -58,8 +57,12 @@ pub async fn due_queue(
     let now = state.clock.now_utc();
     let as_of = format_due(now);
     let cards = state.store.list_due(&as_of).await?;
+    let buried = state.store.active_buries(&as_of).await?;
     let mut items = Vec::new();
     for card in cards {
+        if buried.iter().any(|id| id == &card.question_id) {
+            continue;
+        }
         let Some(question) = state.store.get_question(&card.question_id).await? else {
             continue;
         };
@@ -81,14 +84,7 @@ pub async fn backfill(state: &AppState) -> Result<u32, ApiError> {
     Ok(state.store.backfill_card_states_from_attempts().await?)
 }
 
-fn day_start_utc(date: NaiveDate, timezone: &str) -> DateTime<Utc> {
-    let offset_secs = parse_fixed_offset_secs(timezone).unwrap_or(0);
-    let naive = date.and_hms_opt(0, 0, 0).expect("midnight");
-    let utc_midnight = DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)
-        - Duration::seconds(offset_secs);
-    utc_midnight
-}
-
+#[allow(clippy::too_many_arguments)]
 pub async fn record_learning_outcome(
     state: &AppState,
     attempt: &Attempt,
@@ -96,13 +92,24 @@ pub async fn record_learning_outcome(
     settings: &ResolvedLearningSettings,
     in_test: bool,
     integrity_earns_bonus: bool,
+    explicit_rating: Option<study_core::ReviewRating>,
+    cap_schedule_at_good: bool,
+    max_points: Option<i32>,
 ) -> Result<(), ApiError> {
     if state.store.exists_for_attempt(&attempt.id).await? {
         return Ok(());
     }
 
     let retention = settings.settings.desired_retention;
-    let rating = score_to_rating(attempt.score as f64, &settings.settings.rating_thresholds);
+    let mapped = score_to_rating(attempt.score as f64, &settings.settings.rating_thresholds);
+    let mut rating = if crate::flags::enabled(state, "flashcard_ratings").await {
+        explicit_rating.unwrap_or(mapped)
+    } else {
+        mapped
+    };
+    if cap_schedule_at_good {
+        rating = study_core::tutor::cap_schedule_rating(rating);
+    }
 
     let prior = state.store.get_by_question(&question.id).await?;
     let state_before = prior
@@ -112,14 +119,22 @@ pub async fn record_learning_outcome(
 
     /* this fuction is used to scheduele the next review for the scheduele*/
 
-    let outcome = schedule_with_clock(
-        state.scheduler.as_ref(),
-        prior.as_ref(),
-        rating,
-        state.clock.as_ref(),
-        retention,
-    )
-    .map_err(|e| ApiError::InvalidOwned(e.to_string()))?;
+    let (weights, max_interval) = if crate::flags::enabled(state, "fsrs_model").await {
+        crate::review_load::stored_model(state, Some(question.subject_id.as_str())).await?
+    } else {
+        (None, None)
+    };
+    let outcome = state
+        .scheduler
+        .schedule_model(
+            prior.as_ref(),
+            rating,
+            state.clock.now_utc(),
+            retention,
+            weights.as_ref(),
+            max_interval,
+        )
+        .map_err(|e| ApiError::InvalidOwned(e.to_string()))?;
 
     let stamp = state.clock.now_rfc3339();
     let card = CardState {
@@ -166,7 +181,7 @@ pub async fn record_learning_outcome(
     let kind = QuestionKind::parse(&question.kind).map_err(ApiError::Invalid)?;
     let level = CognitiveLevel::parse(&question.cognitive_level).map_err(ApiError::Invalid)?;
 
-    let breakdown = calculate_points(PointsInput {
+    let mut breakdown = calculate_points(PointsInput {
         kind,
         level,
         score: attempt.score as f64,
@@ -177,9 +192,16 @@ pub async fn record_learning_outcome(
         integrity_earns_bonus,
         config: &settings.settings.points,
     });
+    if let Some(max) = max_points {
+        if max <= 0 {
+            breakdown.total = 0;
+        } else if breakdown.total > max {
+            breakdown.total = max;
+        }
+    }
 
     if breakdown.total != 0 {
-        let _ = state
+        let entry = state
             .store
             .append(NewPointsLedgerRow {
                 amount: breakdown.total,
@@ -190,6 +212,16 @@ pub async fn record_learning_outcome(
                     .unwrap_or(serde_json::json!({})),
             })
             .await?;
+        crate::outbox::emit(
+            state,
+            study_core::EVENT_POINTS_AWARDED,
+            serde_json::json!({
+                "ledger_id": entry.id,
+                "attempt_id": attempt.id,
+                "question_id": question.id,
+            }),
+        )
+        .await;
     }
 
     update_daily_activity(
@@ -225,7 +257,7 @@ async fn update_daily_activity(
 
 pub async fn streak_info(state: &AppState) -> Result<StreakInfo, ApiError> {
     let resolved = state.store.get_resolved(None).await?;
-    Ok(streak_state_with_settings(state, &resolved).await?)
+    streak_state_with_settings(state, &resolved).await
 }
 
 async fn streak_state(state: &AppState) -> Result<StreakInfo, ApiError> {
@@ -366,7 +398,7 @@ pub async fn override_attempt_learning(
         let _ = state.store.delete_for_attempt(attempt_id).await?;
         apply_override_compensation(state, &attempt, &question, &resolved, score).await?;
     }
-    record_learning_outcome(state, &attempt, &question, &resolved, attempt.test_id.is_some(), true)
+    record_learning_outcome(state, &attempt, &question, &resolved, attempt.test_id.is_some(), true, None, false, None)
         .await?;
     Ok(attempt)
 }
@@ -426,6 +458,21 @@ pub async fn attach_review_burst(
         return Err(ApiError::Invalid("not a review session"));
     }
 
+    if let Some(mut ids) = crate::phase3::burst_question_ids(state, &session.scope, &session.subject_id).await? {
+        ids.truncate(session.burst_size.max(1) as usize);
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        return Ok(state
+            .store
+            .add_session_questions(
+                &session.id,
+                &ids,
+                burst_index,
+                Some(SessionItemKind::Review.as_str()),
+            )
+            .await?);
+    }
     let resolved = state.store.get_resolved(Some(&session.subject_id)).await?;
     let now = state.clock.now_utc();
     let due = due_queue(state, Some(&session.subject_id)).await?;
@@ -439,7 +486,7 @@ pub async fn attach_review_burst(
             let review_n = review_n.min(due.len()).min(burst_size);
             (review_n, burst_size.saturating_sub(review_n))
         }
-        StudyMode::Practice => unreachable!(),
+        StudyMode::Practice | StudyMode::Tutor => unreachable!(),
     };
 
     let review_ids: Vec<String> = due
@@ -688,6 +735,9 @@ pub async fn submit_test_answer(
         &resolved,
         true,
         integrity_bonus,
+        None,
+        false,
+        None,
     )
     .await?;
 
@@ -807,9 +857,19 @@ pub async fn submit_test(state: &AppState, test_id: &str) -> Result<FinalTest, A
     let cfg = test_config(&test)?;
     let pass = score >= cfg.pass_mark;
     reclassify_test_integrity(state, test_id).await?;
-    FinalTestRepository::submit_test(&state.store, test_id, score, pass)
+    let submitted = FinalTestRepository::submit_test(&state.store, test_id, score, pass)
         .await?
-        .ok_or(ApiError::NotFound)
+        .ok_or(ApiError::NotFound)?;
+    crate::outbox::emit(
+        state,
+        study_core::EVENT_TEST_SUBMITTED,
+        serde_json::json!({
+            "test_id": submitted.id,
+            "subject_id": submitted.subject_id,
+        }),
+    )
+    .await;
+    Ok(submitted)
 }
 
 pub async fn expire_test(state: &AppState, test_id: &str) -> Result<FinalTest, ApiError> {

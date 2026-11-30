@@ -58,6 +58,10 @@ pub enum ReviewRating {
     Easy = 4,
 }
 
+// this function is used to convert the review rating into a string.
+// this function is used to convert the review rating into a u8.
+// this function is used to parse the review rating from a string.
+
 impl ReviewRating {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -503,6 +507,7 @@ pub struct LearningSettings {
     pub points: PointsConfig,
     pub streak: StreakRules,
     pub test_defaults: TestDefaults,
+    pub tutor: crate::tutor::TutorSettings,
 }
 
 impl Default for LearningSettings {
@@ -517,6 +522,7 @@ impl Default for LearningSettings {
             points: PointsConfig::default(),
             streak: StreakRules::default(),
             test_defaults: TestDefaults::default(),
+            tutor: crate::tutor::TutorSettings::default(),
         }
     }
 }
@@ -540,6 +546,7 @@ impl LearningSettings {
             return Err("timezone required");
         }
         let test_defaults = self.test_defaults.normalized()?;
+        let tutor = self.tutor.normalized()?;
         Ok(Self {
             desired_retention: self.desired_retention,
             daily_goal: self.daily_goal,
@@ -552,6 +559,7 @@ impl LearningSettings {
                 daily_goal_questions: self.daily_goal,
             },
             test_defaults,
+            tutor,
         })
     }
 }
@@ -577,6 +585,7 @@ pub struct LearningSettingsSources {
     pub timezone: SettingSource,
     pub points: SettingSource,
     pub test_defaults: SettingSource,
+    pub tutor: SettingSource,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -589,6 +598,7 @@ pub struct LearningSettingsPatch {
     pub rating_thresholds: Option<RatingThresholds>,
     pub points: Option<PointsConfig>,
     pub test_defaults: Option<TestDefaults>,
+    pub tutor: Option<crate::tutor::TutorSettings>,
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -804,6 +814,7 @@ pub enum StudyMode {
     Practice,
     ReviewDue,
     Mixed,
+    Tutor,
 }
 
 impl StudyMode {
@@ -812,6 +823,7 @@ impl StudyMode {
             Self::Practice => "practice",
             Self::ReviewDue => "review_due",
             Self::Mixed => "mixed",
+            Self::Tutor => "tutor",
         }
     }
 
@@ -820,7 +832,8 @@ impl StudyMode {
             "practice" => Ok(Self::Practice),
             "review_due" => Ok(Self::ReviewDue),
             "mixed" => Ok(Self::Mixed),
-            _ => Err("mode must be practice, review_due, or mixed"),
+            "tutor" => Ok(Self::Tutor),
+            _ => Err("mode must be practice, review_due, mixed, or tutor"),
         }
     }
 }
@@ -837,6 +850,11 @@ pub const SETTING_POINTS_CONFIG: &str = "learning_points_config";
 pub const SETTING_TEST_DEFAULTS: &str = "learning_test_defaults";
 pub const SETTING_STREAK_CURRENT: &str = "learning_streak_current";
 pub const SETTING_STREAK_LONGEST: &str = "learning_streak_longest";
+pub const SETTING_FSRS_WEIGHTS: &str = "fsrs_weights";
+pub const SETTING_MAX_INTERVAL: &str = "maximum_interval_days";
+pub const SETTING_SCHEDULE_UPDATED_AT: &str = "schedule_updated_at";
+pub const SETTING_FSRS_AUTO_TUNE: &str = "fsrs_auto_tune";
+pub const SETTING_SEMESTER_START: &str = "semester_start";
 
 pub fn subject_setting_key(subject_id: &str, key: &str) -> String {
     format!("subject:{subject_id}:{key}")

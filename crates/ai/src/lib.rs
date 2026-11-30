@@ -8,6 +8,7 @@ mod mock;
 mod ollama;
 mod openai_compatible;
 mod provider;
+mod template;
 mod types;
 
 pub use cloud::CloudProvider;
@@ -18,6 +19,7 @@ pub use mock::MockProvider;
 pub use ollama::OllamaProvider;
 pub use openai_compatible::OpenAiCompatibleProvider;
 pub use provider::Provider;
+pub use template::TemplateProvider;
 pub use types::{ChatMessage, ProviderConfig, ProviderKind};
 
 #[cfg(test)]

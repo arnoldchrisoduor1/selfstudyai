@@ -5,7 +5,7 @@ epic: E00-foundations
 priority: P1
 size: M
 phase: 1
-status: todo
+status: done
 blocked_by: [T-003]
 gaps: []
 screens: []
@@ -94,11 +94,11 @@ New routes from T-005, T-006, and T-007. Those tickets add their own paths. Chan
 
 ## Definition of done
 
-- [ ] No migration
-- [ ] OpenAPI path set matches `routes/mod.rs`
-- [ ] `cargo test -p api` and web typecheck green
-- [ ] No placeholder or gap row
-- [ ] Flag `openapi_export` still default off
+- [x] No migration
+- [x] OpenAPI path set matches `routes/mod.rs`
+- [x] `cargo test -p api` and web typecheck green
+- [x] No placeholder or gap row
+- [x] Flag `openapi_export` still default off
 
 ## Open questions
 

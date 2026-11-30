@@ -4,12 +4,14 @@ use sea_orm::{
 };
 use std::collections::HashSet;
 use study_core::{
-    CardState, DailyActivity, FinalTest, IntegrityEvent, LearningSettings,
+    subject_setting_key, CardState, DailyActivity, FinalTest, IntegrityEvent, LearningSettings,
     LearningSettingsPatch, LearningSettingsSources, NewIntegrityEvent, PointsLedgerEntry,
-    ResolvedLearningSettings, ReviewLog, SettingSource, TestQuestion,
+    ResolvedLearningSettings, ReviewLog, SettingSource, TestQuestion, TutorSettings,
     SETTING_DAILY_GOAL, SETTING_DESIRED_RETENTION, SETTING_NEW_PER_DAY, SETTING_POINTS_CONFIG,
     SETTING_RATING_THRESHOLDS, SETTING_REVIEW_NEW_RATIO, SETTING_TEST_DEFAULTS, SETTING_TIMEZONE,
-    subject_setting_key,
+    SETTING_TUTOR_APPLICATION_THRESHOLD, SETTING_TUTOR_CHECK_EVERY, SETTING_TUTOR_CHUNK_WORDS,
+    SETTING_TUTOR_DAILY_POINTS_CAP, SETTING_TUTOR_IDLE_DAYS, SETTING_TUTOR_MAX_DEPTH,
+    SETTING_TUTOR_MAX_RETEACH, SETTING_TUTOR_SESSION_CREDIT_CAP,
 };
 
 use crate::entities::{
@@ -177,6 +179,7 @@ pub trait PointsLedgerRepository: Send + Sync {
     async fn append(&self, input: NewPointsLedgerRow) -> Result<PointsLedgerEntry, StorageError>;
     async fn sum_total(&self) -> Result<i64, StorageError>;
     async fn list(&self, limit: u32) -> Result<Vec<PointsLedgerEntry>, StorageError>;
+    async fn list_all(&self) -> Result<Vec<PointsLedgerEntry>, StorageError>;
 }
 
 #[async_trait]
@@ -386,7 +389,6 @@ impl ReviewLogRepository for Store {
             version,
             deleted_at,
             created_at: Set(self.now()),
-            ..Default::default()
         };
         let inserted = model.insert(&self.db).await.map_err(map_query)?;
         Ok(review_log_from(inserted))
@@ -438,7 +440,6 @@ impl PointsLedgerRepository for Store {
             version,
             deleted_at,
             created_at: Set(self.now()),
-            ..Default::default()
         };
         match model.insert(&self.db).await {
             Ok(inserted) => points_from(inserted),
@@ -482,6 +483,15 @@ impl PointsLedgerRepository for Store {
             .take(limit as usize)
             .map(points_from)
             .collect()
+    }
+
+    async fn list_all(&self) -> Result<Vec<PointsLedgerEntry>, StorageError> {
+        let rows = points_ledger::Entity::find()
+            .order_by_asc(points_ledger::Column::CreatedAt)
+            .all(&self.db)
+            .await
+            .map_err(map_query)?;
+        rows.into_iter().map(points_from).collect()
     }
 }
 
@@ -795,6 +805,70 @@ async fn read_patch(
     if let Some(s) = store.find_setting_by_key(&key_for(SETTING_TEST_DEFAULTS)).await? {
         patch.test_defaults = serde_json::from_str(&s.value).ok();
     }
+    let mut tutor = TutorSettings::default();
+    let mut tutor_touched = false;
+    if let Some(s) = store.find_setting_by_key(&key_for(SETTING_TUTOR_CHUNK_WORDS)).await? {
+        if let Ok(v) = s.value.parse::<u32>() {
+            tutor.chunk_words = v;
+            tutor_touched = true;
+        }
+    }
+    if let Some(s) = store.find_setting_by_key(&key_for(SETTING_TUTOR_CHECK_EVERY)).await? {
+        if let Ok(v) = s.value.parse::<u32>() {
+            tutor.check_every_n_chunks = v;
+            tutor_touched = true;
+        }
+    }
+    if let Some(s) = store.find_setting_by_key(&key_for(SETTING_TUTOR_MAX_RETEACH)).await? {
+        if let Ok(v) = s.value.parse::<u32>() {
+            tutor.max_reteach = v;
+            tutor_touched = true;
+        }
+    }
+    if let Some(s) = store.find_setting_by_key(&key_for(SETTING_TUTOR_MAX_DEPTH)).await? {
+        if let Ok(v) = s.value.parse::<u32>() {
+            tutor.max_depth = v;
+            tutor_touched = true;
+        }
+    }
+    if let Some(s) = store
+        .find_setting_by_key(&key_for(SETTING_TUTOR_APPLICATION_THRESHOLD))
+        .await?
+    {
+        if let Ok(v) = s.value.parse::<f64>() {
+            tutor.application_question_threshold = v;
+            tutor_touched = true;
+        }
+    }
+    if let Some(s) = store
+        .find_setting_by_key(&key_for(SETTING_TUTOR_DAILY_POINTS_CAP))
+        .await?
+    {
+        if let Ok(v) = s.value.parse::<i32>() {
+            tutor.daily_points_cap = v;
+            tutor_touched = true;
+        }
+    }
+    if let Some(s) = store
+        .find_setting_by_key(&key_for(SETTING_TUTOR_SESSION_CREDIT_CAP))
+        .await?
+    {
+        if let Ok(v) = s.value.parse::<i32>() {
+            tutor.session_credit_cap = v;
+            tutor_touched = true;
+        }
+    }
+    if let Some(s) = store.find_setting_by_key(&key_for(SETTING_TUTOR_IDLE_DAYS)).await? {
+        if let Ok(v) = s.value.parse::<u32>() {
+            tutor.idle_days = v;
+            tutor_touched = true;
+        }
+    }
+    if tutor_touched {
+        if let Ok(normalized) = tutor.normalized() {
+            patch.tutor = Some(normalized);
+        }
+    }
     Ok(patch)
 }
 
@@ -843,6 +917,58 @@ async fn merge_and_persist_patch(
         upsert_value(store, &key_for(SETTING_TEST_DEFAULTS), &raw).await?;
         merged.test_defaults = Some(normalized);
     }
+    if let Some(v) = patch.tutor {
+        let normalized = v.normalized().map_err(StorageError::Invalid)?;
+        upsert_value(
+            store,
+            &key_for(SETTING_TUTOR_CHUNK_WORDS),
+            &normalized.chunk_words.to_string(),
+        )
+        .await?;
+        upsert_value(
+            store,
+            &key_for(SETTING_TUTOR_CHECK_EVERY),
+            &normalized.check_every_n_chunks.to_string(),
+        )
+        .await?;
+        upsert_value(
+            store,
+            &key_for(SETTING_TUTOR_MAX_RETEACH),
+            &normalized.max_reteach.to_string(),
+        )
+        .await?;
+        upsert_value(
+            store,
+            &key_for(SETTING_TUTOR_MAX_DEPTH),
+            &normalized.max_depth.to_string(),
+        )
+        .await?;
+        upsert_value(
+            store,
+            &key_for(SETTING_TUTOR_APPLICATION_THRESHOLD),
+            &normalized.application_question_threshold.to_string(),
+        )
+        .await?;
+        upsert_value(
+            store,
+            &key_for(SETTING_TUTOR_DAILY_POINTS_CAP),
+            &normalized.daily_points_cap.to_string(),
+        )
+        .await?;
+        upsert_value(
+            store,
+            &key_for(SETTING_TUTOR_SESSION_CREDIT_CAP),
+            &normalized.session_credit_cap.to_string(),
+        )
+        .await?;
+        upsert_value(
+            store,
+            &key_for(SETTING_TUTOR_IDLE_DAYS),
+            &normalized.idle_days.to_string(),
+        )
+        .await?;
+        merged.tutor = Some(normalized);
+    }
     Ok(merged)
 }
 
@@ -883,6 +1009,7 @@ fn resolve_settings(
         timezone: SettingSource::System,
         points: SettingSource::System,
         test_defaults: SettingSource::System,
+        tutor: SettingSource::System,
     };
 
     apply_layer(&mut settings, &mut sources, user, SettingSource::User);
@@ -928,6 +1055,12 @@ fn apply_layer(
     if let Some(ref v) = patch.test_defaults {
         settings.test_defaults = v.clone();
         sources.test_defaults = source;
+    }
+    if let Some(ref v) = patch.tutor {
+        if let Ok(normalized) = v.clone().normalized() {
+            settings.tutor = normalized;
+            sources.tutor = source;
+        }
     }
 }
 

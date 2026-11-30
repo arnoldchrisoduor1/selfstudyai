@@ -49,17 +49,68 @@ impl WebSearchProvider for MockWebSearchProvider {
             .hits
             .iter()
             .filter(|h| {
-                h.title.to_lowercase().contains(&q)
-                    || h.excerpt.to_lowercase().contains(&q)
-                    || q.split_whitespace().any(|w| h.excerpt.to_lowercase().contains(w))
+                let title = h.title.to_lowercase();
+                let excerpt = h.excerpt.to_lowercase();
+                title.contains(&q)
+                    || excerpt.contains(&q)
+                    || q.split_whitespace().any(|w| {
+                        w.len() > 2 && (title.contains(w) || excerpt.contains(w))
+                    })
             })
             .cloned()
             .collect();
+        // Never fall back to unrelated canned hits (old osmosis default).
+        // Echo the study query so online mode stays on-subject without a real search API.
         if hits.is_empty() {
-            hits = self.hits.clone();
+            let label = {
+                let trimmed = query.trim();
+                if trimmed.is_empty() {
+                    "study topic"
+                } else {
+                    trimmed
+                }
+            };
+            let excerpt = format!(
+                "Study overview for: {label}. Cover core definitions, mechanisms, trade-offs, and practical examples for this subject."
+            );
+            let excerpt = if excerpt.chars().count() > 400 {
+                excerpt.chars().take(400).collect()
+            } else {
+                excerpt
+            };
+            hits = vec![WebSearchHit {
+                url: "https://example.com/study".into(),
+                title: format!("{label} — study overview"),
+                excerpt,
+            }];
         }
         hits.truncate(limit.max(1));
         Ok(hits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn mock_echoes_unmatched_query_instead_of_osmosis() {
+        let mock = MockWebSearchProvider::new();
+        let hits = mock
+            .search("Data Intensive Distributed Systems replication", 3)
+            .await
+            .expect("search");
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].title.contains("Data Intensive"));
+        assert!(hits[0].excerpt.contains("Data Intensive"));
+        assert!(!hits[0].excerpt.to_lowercase().contains("osmosis"));
+    }
+
+    #[tokio::test]
+    async fn mock_keeps_osmosis_when_query_matches() {
+        let mock = MockWebSearchProvider::new();
+        let hits = mock.search("osmosis", 3).await.expect("search");
+        assert_eq!(hits[0].url, "https://example.com/osmosis");
     }
 }
 

@@ -40,6 +40,9 @@ fn source_from(model: source::Model) -> Source {
         error: model.error,
         progress: model.progress,
         needs_reembed: model.needs_reembed,
+        bytes: model.bytes,
+        page_count: model.page_count,
+        author: model.author,
         created_at: model.created_at,
         updated_at: model.updated_at,
     }
@@ -266,12 +269,14 @@ impl SourceRepository for Store {
             error: Set(None),
             progress: Set(0),
             needs_reembed: Set(false),
+            bytes: Set(0),
+            page_count: Set(None),
+            author: Set(None),
             user_id,
             version,
             deleted_at,
             created_at: Set(stamp.clone()),
             updated_at: Set(stamp),
-            ..Default::default()
         };
         let model = active.insert(&self.db).await.map_err(map_query)?;
         Ok(source_from(model))
@@ -608,7 +613,6 @@ impl AiProviderRepository for Store {
             deleted_at,
             created_at: Set(stamp.clone()),
             updated_at: Set(stamp),
-            ..Default::default()
         };
         let model = active.insert(&self.db).await.map_err(map_query)?;
         Ok(provider_from(model))
@@ -793,5 +797,74 @@ impl SearchRepository for Store {
             }
         }
         Ok(hits)
+    }
+}
+
+impl Store {
+    pub async fn set_source_bytes(&self, id: &str, bytes: i64) -> Result<(), StorageError> {
+        let Some(existing) = source::Entity::find_by_id(id)
+            .filter(user_id_condition(source::Column::UserId))
+            .filter(not_deleted(source::Column::DeletedAt))
+            .one(&self.db)
+            .await
+            .map_err(map_query)?
+        else {
+            return Ok(());
+        };
+        let ver = existing.version;
+        let mut active: source::ActiveModel = existing.into();
+        active.bytes = Set(bytes);
+        active.updated_at = Set(self.now());
+        active.version = bump_version(ver);
+        active.update(&self.db).await.map_err(map_query)?;
+        Ok(())
+    }
+
+    pub async fn set_source_document_meta(
+        &self,
+        id: &str,
+        page_count: Option<i32>,
+        author: Option<String>,
+    ) -> Result<(), StorageError> {
+        let Some(existing) = source::Entity::find_by_id(id)
+            .filter(user_id_condition(source::Column::UserId))
+            .filter(not_deleted(source::Column::DeletedAt))
+            .one(&self.db)
+            .await
+            .map_err(map_query)?
+        else {
+            return Ok(());
+        };
+        let ver = existing.version;
+        let mut active: source::ActiveModel = existing.into();
+        active.page_count = Set(page_count);
+        active.author = Set(author);
+        active.updated_at = Set(self.now());
+        active.version = bump_version(ver);
+        active.update(&self.db).await.map_err(map_query)?;
+        Ok(())
+    }
+
+    pub async fn source_storage_summary(&self) -> Result<(i64, i64), StorageError> {
+        let backend = self.db.get_database_backend();
+        let (sql, values) = match crate::tenant_user_id() {
+            None => (
+                "SELECT COALESCE(SUM(bytes), 0) AS storage_used, COUNT(*) AS source_count FROM sources WHERE deleted_at IS NULL AND user_id IS NULL",
+                vec![],
+            ),
+            Some(id) => (
+                "SELECT COALESCE(SUM(bytes), 0) AS storage_used, COUNT(*) AS source_count FROM sources WHERE deleted_at IS NULL AND user_id = ?1",
+                vec![id.into()],
+            ),
+        };
+        let row = self
+            .db
+            .query_one(Statement::from_sql_and_values(backend, sql, values))
+            .await
+            .map_err(map_query)?
+            .ok_or(StorageError::Invalid("storage summary missing"))?;
+        let storage_used: i64 = row.try_get("", "storage_used").map_err(map_query)?;
+        let source_count: i64 = row.try_get("", "source_count").map_err(map_query)?;
+        Ok((storage_used, source_count))
     }
 }

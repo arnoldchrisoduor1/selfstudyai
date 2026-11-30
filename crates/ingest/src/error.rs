@@ -13,4 +13,10 @@ pub enum IngestError {
 
     #[error("invalid document structure: {0}")]
     InvalidStructure(String),
+
+    #[error("empty document")]
+    EmptyDocument,
+
+    #[error("unsupported type")]
+    UnsupportedType,
 }

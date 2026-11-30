@@ -5,7 +5,7 @@ epic: E00-foundations
 priority: P1
 size: M
 phase: 1
-status: todo
+status: done
 blocked_by: [T-001, T-002]
 gaps: []
 screens: []
@@ -90,12 +90,12 @@ Sources, search, sessions, learning, tests, auth, sync, credits, export (T-004).
 
 ## Definition of done
 
-- [ ] No migration, or only the disabled `openapi_export` row if T-002's migration is shared
-- [ ] `GET /openapi.json` documented
-- [ ] Tests green and web typecheck green
-- [ ] No placeholder removed
-- [ ] No gap row
-- [ ] `openapi_export` default off
+- [x] No migration, or only the disabled `openapi_export` row if T-002's migration is shared
+- [x] `GET /openapi.json` documented
+- [x] Tests green and web typecheck green
+- [x] No placeholder removed
+- [x] No gap row
+- [x] `openapi_export` default off
 
 ## Open questions
 

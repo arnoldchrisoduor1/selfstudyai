@@ -9,6 +9,7 @@ import { Checkbox } from "@self-study/ui/Checkbox";
 import { ErrorState } from "@self-study/ui/ErrorState";
 import { FileDropzone } from "@self-study/ui/FileDropzone";
 import { Icon } from "@self-study/ui/Icon";
+import { Input } from "@self-study/ui/Input";
 import { PageHeader } from "@self-study/ui/PageHeader";
 import { ProgressBar } from "@self-study/ui/ProgressBar";
 import { SearchInput } from "@self-study/ui/SearchInput";
@@ -16,18 +17,30 @@ import { Select } from "@self-study/ui/Select";
 import { useToast } from "@self-study/ui/useToast";
 
 import {
+  cancelSource,
   deleteSource,
+  getJob,
+  getLearningSettings,
+  getSyncStatus,
+  importSourceUrl,
   listQuestions,
+  librarySummary,
+  listFlags,
   listSources,
   listSubjects,
   listTopics,
+  optimizeFsrs,
   reembedSource,
+  retrySource,
   searchChunks,
   syncPull,
   syncPush,
+  updateLearningSettings,
   uploadSource,
+  type LibrarySummary,
   type Source,
   type Subject,
+  type SyncStatus,
 } from "@/lib/api-client";
 import { getDeviceId } from "@/lib/device-id";
 import { basePath } from "@/lib/nav";
@@ -42,13 +55,29 @@ function extension(name: string): string {
   return index >= 0 ? name.slice(index + 1).toLowerCase() : "";
 }
 
-function formatLabel(source: Source): string {
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+function typeLabel(source: Source): string {
   const ext = extension(source.file_name);
   if (ext === "pdf") return "PDF";
   if (ext === "epub") return "EPUB";
   if (ext === "md" || ext === "txt" || source.kind === "notes") return "Markdown";
   if (ext === "ppt" || ext === "pptx") return "Slides";
   return source.kind;
+}
+
+function formatLabel(source: Source, metaOn: boolean): string {
+  if (!metaOn) return typeLabel(source);
+  const parts = [typeLabel(source)];
+  if (typeof source.bytes === "number") parts.push(formatBytes(source.bytes));
+  if (source.page_count != null) parts.push(`${source.page_count} pages`);
+  if (source.author) parts.push(source.author);
+  return parts.join(" · ");
 }
 
 function matchesFormat(source: Source, format: FormatFilter): boolean {
@@ -103,6 +132,64 @@ export function SourcesSection() {
   const [page, setPage] = useState(0);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [metaOn, setMetaOn] = useState(false);
+  const [urlOn, setUrlOn] = useState(false);
+  const [stagesOn, setStagesOn] = useState(false);
+  const [fsrsOn, setFsrsOn] = useState(false);
+  const [url, setUrl] = useState("");
+  const [generateQuestions, setGenerateQuestions] = useState(false);
+  const [ocr, setOcr] = useState(false);
+  const [fsrsNote, setFsrsNote] = useState<string | null>(null);
+  const [autoTune, setAutoTune] = useState(false);
+  const [summary, setSummary] = useState<LibrarySummary | null>(null);
+  const [syncOn, setSyncOn] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    listFlags()
+      .then((body) => {
+        if (cancelled) return;
+        const on = body.flags.source_metadata === true;
+        setMetaOn(on);
+        setUrlOn(body.flags.url_import === true);
+        setStagesOn(body.flags.ingest_stages === true);
+        setFsrsOn(body.flags.fsrs_model === true);
+        const syncFlag = body.flags.sync_status === true;
+        setSyncOn(syncFlag);
+        if (syncFlag) {
+          getSyncStatus()
+            .then((row) => {
+              if (!cancelled) setSyncStatus(row);
+            })
+            .catch(() => {
+              if (!cancelled) setSyncStatus(null);
+            });
+        }
+        if (body.flags.fsrs_model === true) {
+          getLearningSettings()
+            .then((resolved) => {
+              if (cancelled) return;
+              const tune = resolved.settings.fsrs_auto_tune === true;
+              setAutoTune(tune);
+              setFsrsNote(`FSRS auto-tune is ${tune ? "on" : "off"}. It does not run by itself.`);
+            })
+            .catch(() => {
+              if (!cancelled) setFsrsNote(null);
+            });
+        }
+        if (!on) return;
+        return librarySummary().then((row) => {
+          if (!cancelled) setSummary(row);
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setMetaOn(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
 
   useEffect(() => {
     if (!router.isReady) return;
@@ -219,7 +306,12 @@ export function SourcesSection() {
       return;
     }
     try {
-      await uploadSource({ subjectId: uploadSubjectId, file });
+      await uploadSource({
+        subjectId: uploadSubjectId,
+        file,
+        generateQuestions: stagesOn && generateQuestions,
+        ocr: stagesOn && ocr,
+      });
       push("Upload started", "success");
       setReloadKey((value) => value + 1);
     } catch {
@@ -237,12 +329,53 @@ export function SourcesSection() {
     }
   }
 
+  async function cancel(id: string) {
+    try {
+      await cancelSource(id);
+      setReloadKey((value) => value + 1);
+    } catch {
+      push("Could not cancel source", "error");
+    }
+  }
+
   async function retry(id: string) {
     try {
-      await reembedSource(id);
+      if (stagesOn) await retrySource(id);
+      else await reembedSource(id);
       setReloadKey((value) => value + 1);
     } catch {
       push("Could not retry source", "error");
+    }
+  }
+
+  async function importUrl() {
+    if (!uploadSubjectId || !url.trim()) {
+      push("Pick a subject and a URL", "warning");
+      return;
+    }
+    try {
+      await importSourceUrl({ subject_id: uploadSubjectId, url: url.trim() });
+      setUrl("");
+      push("Import started", "success");
+      setReloadKey((value) => value + 1);
+    } catch {
+      push("URL import failed", "error");
+    }
+  }
+
+  async function tune() {
+    try {
+      const job = await optimizeFsrs();
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const row = await getJob(job.job_id);
+        if (row.status === "succeeded" || row.status === "failed") {
+          push(row.status === "succeeded" ? "Weights updated" : row.error ?? "Optimize failed", row.status === "succeeded" ? "success" : "error");
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+    } catch {
+      push("Optimize unavailable", "error");
     }
   }
 
@@ -283,11 +416,14 @@ export function SourcesSection() {
           <p className="mt-sm text-headline-md font-bold text-foreground">{concepts ?? 0}</p>
           <p className="mt-xs text-label-sm text-text-muted">Extracted from materials</p>
         </Card>
-        {/* BACKEND_GAP(library-1) */}
         <Card className="rounded-lg p-md shadow-sm">
           <p className="text-label-sm font-semibold uppercase tracking-wide text-text-muted">Storage</p>
-          <p className="mt-sm text-headline-md font-bold text-foreground">{sample.storage}</p>
-          <p className="mt-xs text-label-sm text-text-muted">{sample.storageDetail}</p>
+          <p className="mt-sm text-headline-md font-bold text-foreground">
+            {metaOn && summary ? formatBytes(summary.storage_used) : sample.storage}
+          </p>
+          <p className="mt-xs text-label-sm text-text-muted">
+            {metaOn && summary ? `of ${formatBytes(summary.storage_quota)}` : sample.storageDetail}
+          </p>
         </Card>
       </div>
 
@@ -328,17 +464,39 @@ export function SourcesSection() {
           <FileDropzone
             label="Add material"
             hint={sample.uploadHint}
-            accept=".md,.txt,.pdf,.epub"
+            accept={stagesOn ? ".md,.txt,.pdf,.epub,.docx,.png,.jpg,.jpeg" : ".md,.txt,.pdf,.epub"}
             onFile={onFile}
             disabled={!uploadSubjectId}
             data-testid="sources-upload"
           />
-          <div className="flex flex-wrap items-center gap-sm">
-            {/* BACKEND_GAP(library-2) */}
-            <Button variant="secondary" disabled title="Coming soon" className="disabled:opacity-100">
+          <div className="flex flex-wrap items-end gap-sm">
+            <div className="min-w-0 flex-1">
+              <Input
+                label="Import from URL"
+                value={url}
+                disabled={!urlOn}
+                placeholder={urlOn ? "https://example.com/notes.txt" : "Coming soon"}
+                onChange={(event) => setUrl(event.target.value)}
+              />
+            </div>
+            <Button variant="secondary" disabled={!urlOn} title={urlOn ? undefined : "Coming soon"} className="disabled:opacity-100" onClick={() => void importUrl()}>
               Import from URL
             </Button>
           </div>
+          {stagesOn ? (
+            <div className="flex flex-wrap gap-md">
+              <Checkbox
+                label="Generate questions"
+                checked={generateQuestions}
+                onChange={(event) => setGenerateQuestions(event.target.checked)}
+              />
+              <Checkbox
+                label="OCR"
+                checked={ocr}
+                onChange={(event) => setOcr(event.target.checked)}
+              />
+            </div>
+          ) : null}
         </div>
       </Card>
 
@@ -415,10 +573,12 @@ export function SourcesSection() {
                 source={source}
                 subject={subjectName(source.subject_id)}
                 cards={cardsBySource[source.id] ?? 0}
+                metaOn={metaOn}
                 menuOpen={menuId === source.id}
                 onMenu={() => setMenuId((current) => (current === source.id ? null : source.id))}
                 onDelete={() => void remove(source.id)}
                 onRetry={() => void retry(source.id)}
+                onCancel={() => void cancel(source.id)}
               />
             ))}
           </div>
@@ -430,10 +590,12 @@ export function SourcesSection() {
                 source={source}
                 subject={subjectName(source.subject_id)}
                 cards={cardsBySource[source.id] ?? 0}
+                metaOn={metaOn}
                 menuOpen={menuId === source.id}
                 onMenu={() => setMenuId((current) => (current === source.id ? null : source.id))}
                 onDelete={() => void remove(source.id)}
                 onRetry={() => void retry(source.id)}
+                onCancel={() => void cancel(source.id)}
               />
             ))}
           </div>
@@ -445,9 +607,26 @@ export function SourcesSection() {
         <div className="mt-md flex flex-wrap items-center justify-between gap-sm text-label-sm text-text-muted">
           <span>
             Showing {filtered.length === 0 ? 0 : safePage * PAGE_SIZE + 1}-{Math.min(filtered.length, safePage * PAGE_SIZE + PAGE_SIZE)} of {filtered.length} documents
-            {/* BACKEND_GAP(library-3) */}
             {" · "}
-            {sample.fsrsFooter}
+            {fsrsOn && fsrsNote ? fsrsNote : sample.fsrsFooter}
+            {fsrsOn ? (
+              <Checkbox
+                label="Auto-tune"
+                checked={autoTune}
+                onChange={(event) => {
+                  const next = event.target.checked;
+                  setAutoTune(next);
+                  void updateLearningSettings({ fsrs_auto_tune: next }).then(() => {
+                    setFsrsNote(`FSRS auto-tune is ${next ? "on" : "off"}. It does not run by itself.`);
+                  });
+                }}
+              />
+            ) : null}
+            {fsrsOn ? (
+              <Button variant="quiet" className="ml-sm min-h-11 px-sm" onClick={() => void tune()}>
+                Optimize weights
+              </Button>
+            ) : null}
           </span>
           <div className="flex items-center gap-xs">
             <Button variant="quiet" className="min-h-11 min-w-11 px-sm" disabled={safePage === 0} onClick={() => setPage((value) => Math.max(0, value - 1))}>
@@ -492,17 +671,37 @@ export function SourcesSection() {
         <Card className="rounded-lg p-md shadow-sm">
           <div className="flex items-center justify-between gap-sm">
             <h2 className="text-headline-sm font-bold text-foreground">Backup & sync</h2>
-            {/* BACKEND_GAP(library-4) */}
-            <Badge label="Up to date" tone="strong" className="rounded-md" />
+            {syncOn ? (
+              syncStatus?.last_sync_at ? (
+                <Badge label="Up to date" tone="strong" className="rounded-md" />
+              ) : null
+            ) : (
+              <Badge label="Up to date" tone="strong" className="rounded-md" />
+            )}
           </div>
-          <p className="mt-sm text-body-sm text-text-muted">{sample.backupBody}</p>
-          <p className="mt-sm text-body-sm text-foreground">Not synced yet</p>
+          {syncOn ? (
+            <>
+              {syncStatus?.message ? (
+                <p className="mt-sm text-body-sm text-text-muted">{syncStatus.message}</p>
+              ) : null}
+              <p className="mt-sm text-body-sm text-foreground">
+                {syncStatus?.last_sync_at ?? "Not synced yet"}
+              </p>
+              {syncStatus?.devices != null ? (
+                <p className="text-label-sm text-text-muted">{syncStatus.devices.length} devices synced</p>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <p className="mt-sm text-body-sm text-text-muted">{sample.backupBody}</p>
+              <p className="mt-sm text-body-sm text-foreground">Not synced yet</p>
+              <p className="mt-sm text-body-sm font-semibold text-foreground">{sample.encryption}</p>
+              <p className="text-label-sm text-text-muted">{sample.encryptionDetail}</p>
+              <p className="mt-sm text-body-sm font-semibold text-foreground">{sample.devices}</p>
+              <p className="text-label-sm text-text-muted">{sample.devicesDetail}</p>
+            </>
+          )}
           <p className="text-label-sm text-text-muted">All {sources.length} documents and card decks indexed</p>
-          {/* BACKEND_GAP(library-4) */}
-          <p className="mt-sm text-body-sm font-semibold text-foreground">{sample.encryption}</p>
-          <p className="text-label-sm text-text-muted">{sample.encryptionDetail}</p>
-          <p className="mt-sm text-body-sm font-semibold text-foreground">{sample.devices}</p>
-          <p className="text-label-sm text-text-muted">{sample.devicesDetail}</p>
           <Button
             variant="secondary"
             className="mt-md"
@@ -510,7 +709,10 @@ export function SourcesSection() {
               const deviceId = getDeviceId();
               void syncPush({ device_id: deviceId, records: [] })
                 .then(() => syncPull({ device_id: deviceId, limit: 100 }))
-                .then(() => push("Synced", "success"))
+                .then(() => {
+                  push("Synced", "success");
+                  if (syncOn) return getSyncStatus().then((row) => setSyncStatus(row));
+                })
                 .catch(() => push("Sign in to sync", "error"));
             }}
           >
@@ -527,18 +729,22 @@ function DocumentRow({
   source,
   subject,
   cards,
+  metaOn,
   menuOpen,
   onMenu,
   onDelete,
   onRetry,
+  onCancel,
 }: {
   source: Source;
   subject: string;
   cards: number;
+  metaOn: boolean;
   menuOpen: boolean;
   onMenu: () => void;
   onDelete: () => void;
   onRetry: () => void;
+  onCancel: () => void;
 }) {
   const badge = statusBadge(source);
   return (
@@ -548,10 +754,14 @@ function DocumentRow({
           {source.title}
         </Link>
         <p className="truncate text-label-sm text-text-muted">{source.file_name}</p>
+        {source.stages?.length ? (
+          <p className="truncate text-label-sm text-text-subtle">
+            {source.stages.map((stage) => `${stage.name} ${stage.status}`).join(" · ")}
+          </p>
+        ) : null}
       </div>
       <span className="w-36 truncate text-body-sm text-text-muted">{subject}</span>
-      {/* BACKEND_GAP(library-5) file size is not on Source */}
-      <span className="w-28 text-label-sm text-text-muted">{formatLabel(source)}</span>
+      <span className="min-w-28 text-label-sm text-text-muted">{formatLabel(source, metaOn)}</span>
       <div className="w-36">
         <Badge label={badge.label} tone={badge.tone} className="rounded-md" />
         {source.status === "processing" || source.status === "pending" ? (
@@ -560,6 +770,11 @@ function DocumentRow({
         {source.status === "failed" ? (
           <Button variant="quiet" className="mt-xs min-h-11 px-sm" onClick={onRetry}>
             Retry
+          </Button>
+        ) : null}
+        {source.stages && (source.status === "pending" || source.status === "processing") ? (
+          <Button variant="quiet" className="mt-xs min-h-11 px-sm" onClick={onCancel}>
+            Cancel
           </Button>
         ) : null}
       </div>

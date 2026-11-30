@@ -46,6 +46,7 @@ fn empty_scope() -> study_core::SessionScope {
     study_core::SessionScope {
         topic_ids: vec![],
         source_ids: vec![],
+        question_ids: vec![],
     }
 }
 
@@ -149,6 +150,9 @@ async fn score_path_updates_card_state() {
         .create_subject(study_core::NewSubject {
             name: "Chem".into(),
             description: None,
+            category: None,
+            level: None,
+            archived: false,
         })
         .await
         .expect("subject");
@@ -173,6 +177,7 @@ async fn score_path_updates_card_state() {
                 scope: study_core::SessionScope {
                     topic_ids: vec![],
                     source_ids: vec![],
+                    question_ids: vec![],
                 },
                 grounding_mode: "notes".into(),
                 burst_size: Some(1),
@@ -193,6 +198,7 @@ async fn score_path_updates_card_state() {
         &question.id,
         None,
         Some("a".into()),
+        None,
         None,
     )
     .await
@@ -222,6 +228,9 @@ async fn ledger_idempotent_for_same_attempt() {
         .create_subject(study_core::NewSubject {
             name: "Lit".into(),
             description: None,
+            category: None,
+            level: None,
+            archived: false,
         })
         .await
         .expect("subject");
@@ -261,6 +270,7 @@ async fn ledger_idempotent_for_same_attempt() {
         None,
         Some("a".into()),
         None,
+        None,
     )
     .await
         .expect("answer");
@@ -274,6 +284,9 @@ async fn ledger_idempotent_for_same_attempt() {
         &resolved,
         false,
         true,
+        None,
+        false,
+        None,
     )
     .await
     .expect("noop second");
@@ -316,6 +329,9 @@ async fn streak_moves_with_fake_clock() {
         .create_subject(study_core::NewSubject {
             name: "Hist".into(),
             description: None,
+            category: None,
+            level: None,
+            archived: false,
         })
         .await
         .expect("subject");
@@ -348,6 +364,7 @@ async fn streak_moves_with_fake_clock() {
         &question_id,
         None,
         Some("a".into()),
+        None,
         None,
     )
         .await
@@ -384,6 +401,7 @@ async fn streak_moves_with_fake_clock() {
         None,
         Some("FR".into()),
         None,
+        None,
     )
     .await
     .expect("answer2");
@@ -405,6 +423,9 @@ async fn test_timer_expires() {
         .create_subject(study_core::NewSubject {
             name: "Phys".into(),
             description: None,
+            category: None,
+            level: None,
+            archived: false,
         })
         .await
         .expect("subject");
@@ -461,6 +482,7 @@ async fn test_timer_expires() {
             answer_text: None,
             selected_option: Some("a".into()),
             time_taken_ms: None,
+            rating: None,
         },
     )
     .await;
@@ -488,6 +510,9 @@ async fn mixed_session_respects_new_cap() {
         .create_subject(study_core::NewSubject {
             name: "Mix".into(),
             description: None,
+            category: None,
+            level: None,
+            archived: false,
         })
         .await
         .expect("subject");

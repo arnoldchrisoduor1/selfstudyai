@@ -43,10 +43,22 @@ async fn migration_creates_schema_tables() {
 #[tokio::test]
 async fn subject_crud_round_trip() {
     let store = store().await;
+    let seeded = storage::fixtures::seed_subject(&store).await.expect("fixture");
+    let seeded_loaded = store
+        .get_subject(&seeded.id)
+        .await
+        .expect("get fixture")
+        .expect("fixture row");
+    assert_eq!(seeded_loaded.id, seeded.id);
+    assert!(store.delete_subject(&seeded.id).await.expect("delete fixture"));
+
     let created = store
         .create_subject(NewSubject {
             name: "  Algebra ".into(),
             description: Some("  ".into()),
+            category: None,
+            level: None,
+            archived: false,
         })
         .await
         .expect("create");
@@ -66,6 +78,9 @@ async fn subject_crud_round_trip() {
             NewSubject {
                 name: "Geometry".into(),
                 description: Some("shapes".into()),
+                category: None,
+                level: None,
+                archived: false,
             },
         )
         .await

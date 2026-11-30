@@ -83,6 +83,9 @@ export function useSync(enabled: boolean) {
   return {
     displayState,
     message: errored ? "Sync request failed" : (apiStatus?.message ?? null),
+    lastSyncAt: apiStatus?.last_sync_at ?? null,
+    devices: apiStatus?.devices ?? null,
+    encrypted: apiStatus?.encrypted ?? null,
     syncNow,
     refreshStatus,
   };

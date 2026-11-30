@@ -18,13 +18,18 @@ import {
   createTest,
   getLearningSettings,
   getQuestionSettings,
+  getSyllabus,
+  getUpcomingTest,
+  listFlags,
   listSubjects,
   listTests,
   startTest,
   type FinalTest,
   type QuestionSettings,
   type Subject,
+  type Syllabus,
   type TestDefaults,
+  type UpcomingTest,
 } from "@/lib/api-client";
 import { basePath } from "@/lib/nav";
 import { finalTestsPlaceholder } from "@/lib/placeholders/final-tests";
@@ -105,6 +110,10 @@ export function TestHistorySection() {
   const [cognitive, setCognitive] = useState<QuestionSettings["cognitive_mix"] | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [saving, setSaving] = useState(false);
+  const [upcoming, setUpcoming] = useState<UpcomingTest | null>(null);
+  const [coverage, setCoverage] = useState<Syllabus | null>(null);
+  const [testListOn, setTestListOn] = useState(false);
+  const [format, setFormat] = useState("full");
 
   function applyDefaults(next: TestDefaults) {
     setCount(String(next.question_count));
@@ -130,8 +139,26 @@ export function TestHistorySection() {
         }
         if (questions.status === "fulfilled") setCognitive(questions.value.cognitive_mix);
         setStatus("ready");
+        getUpcomingTest()
+          .then((row) => {
+            setUpcoming(row);
+            const subjectId = row.subject_id ?? subjectRows.value[0]?.id;
+            if (subjectId) {
+              getSyllabus(subjectId).then(setCoverage).catch(() => setCoverage(null));
+            }
+          })
+          .catch(() => {
+            setUpcoming(null);
+            const subjectId = subjectRows.value[0]?.id;
+            if (subjectId) {
+              getSyllabus(subjectId).then(setCoverage).catch(() => setCoverage(null));
+            }
+          });
       },
     );
+    listFlags()
+      .then((body) => setTestListOn(body.flags.test_list === true))
+      .catch(() => setTestListOn(false));
   }, []);
 
   useEffect(() => {
@@ -167,21 +194,26 @@ export function TestHistorySection() {
       ? { recall: 25, understand: 25, apply: 30, analyze: 20 }
       : cognitive;
     try {
-      const test = await createTest({
-        subject_id: subjectId,
-        source_ids: [],
-        topic_ids: [],
-        question_count: Number(count) || defaults.question_count,
-        time_limit_s: Number(minutes) ? Number(minutes) * 60 : null,
-        kinds: { mcq_pct: mcq, written_pct: 100 - mcq },
-        cognitive_mix: mix,
-        include_gold: defaults.include_gold,
-        use_existing: true,
-        pass_mark: defaults.pass_mark,
-        feedback_timing: defaults.feedback_timing,
-        navigation: defaults.navigation,
-        focus_mode: focusMode,
-      });
+      const apiFormat =
+        format === "midterm" ? "midterm" : format === "short" ? "short_quiz" : "full_exam";
+      const test = await createTest(
+        {
+          subject_id: subjectId,
+          source_ids: [],
+          topic_ids: [],
+          question_count: Number(count) || defaults.question_count,
+          time_limit_s: Number(minutes) ? Number(minutes) * 60 : null,
+          kinds: { mcq_pct: mcq, written_pct: 100 - mcq },
+          cognitive_mix: mix,
+          include_gold: defaults.include_gold,
+          use_existing: true,
+          pass_mark: defaults.pass_mark,
+          feedback_timing: defaults.feedback_timing,
+          navigation: defaults.navigation,
+          focus_mode: focusMode,
+        },
+        testListOn ? { format: apiFormat } : undefined,
+      );
       try {
         await startTest(test.id);
       } catch {
@@ -215,6 +247,21 @@ export function TestHistorySection() {
   const featuredMinutes = featured ? minutesOf(featured) : null;
   const featuredCount = featured ? questionCount(featured) : null;
   const featuredFocus = featured ? configFlag(featured.config, "focus_mode") : true;
+  const featuredProgress =
+    testListOn && featured?.answered_count != null && featuredCount != null
+      ? `Question ${featured.answered_count} of ${featuredCount}`
+      : featured
+        ? "Saved progress is on this test"
+        : sample.progress;
+
+  function spentCopy(test: FinalTest): string {
+    if (testListOn && test.time_taken_s != null) {
+      const mins = Math.max(1, Math.round(test.time_taken_s / 60));
+      return `${mins} min spent`;
+    }
+    const limit = minutesOf(test);
+    return limit != null ? `${limit} min` : "—";
+  }
 
   return (
     <section className="flex w-full min-w-0 flex-col gap-lg pb-xl" data-testid="test-history">
@@ -244,8 +291,16 @@ export function TestHistorySection() {
                   {featured ? (
                     <Badge label={featured.status === "in_progress" ? "In progress" : "Draft"} tone="review" />
                   ) : (
-                    /* BACKEND_GAP(final-tests-1) */
-                    <Badge label={sample.dueLabel} tone="review" />
+                    <Badge
+                      label={
+                        upcoming == null
+                          ? sample.dueLabel
+                          : upcoming.exam_on
+                            ? `Exam ${upcoming.exam_on}`
+                            : "No exam date"
+                      }
+                      tone="review"
+                    />
                   )}
                 </div>
                 <p className="mt-xs text-body-sm text-text-muted">
@@ -283,17 +338,20 @@ export function TestHistorySection() {
               </span>
               <span className="text-body-sm text-text-muted">{sample.questionsDetail}</span>
             </div>
-            {/* BACKEND_GAP(final-tests-2) */}
             <div className="flex flex-col gap-xs rounded-md bg-muted p-md">
               <span className="inline-flex items-center gap-xs text-label-sm uppercase tracking-wide text-text-muted">
                 <Icon name="trending_up" size="sm" />
                 Projected grade
               </span>
               <div className="flex items-baseline gap-sm">
-                <span className="font-heading text-headline-md text-status-strong">{sample.grade}</span>
-                <Badge label={sample.gradeTone} tone="strong" />
+                <span className="font-heading text-headline-md text-status-strong">
+                  {upcoming ? `${upcoming.readiness}%` : sample.grade}
+                </span>
+                <Badge label={upcoming?.band ?? sample.gradeTone} tone="strong" />
               </div>
-              <span className="text-body-sm text-text-muted">{sample.gradeDetail}</span>
+              <span className="text-body-sm text-text-muted">
+                {upcoming ? `Target ${upcoming.target}%` : sample.gradeDetail}
+              </span>
             </div>
             <div className="flex flex-col gap-xs rounded-md bg-muted p-md">
               <span className="inline-flex items-center gap-xs text-label-sm uppercase tracking-wide text-text-muted">
@@ -308,10 +366,9 @@ export function TestHistorySection() {
           </div>
 
           <div className="flex flex-col justify-between gap-sm sm:flex-row sm:items-center">
-            {/* BACKEND_GAP(final-tests-4) */}
             <span className="inline-flex items-center gap-xs text-body-sm text-text-muted">
               <Icon name="bookmark" size="sm" />
-              {featured ? "Saved progress is on this test" : sample.progress}
+              {featured ? featuredProgress : sample.progress}
             </span>
             <div className="flex flex-wrap items-center gap-sm">
               <Button
@@ -339,7 +396,6 @@ export function TestHistorySection() {
       </Card>
 
       <div className="grid grid-cols-1 gap-md sm:grid-cols-2 min-[1004px]:grid-cols-4">
-        {/* BACKEND_GAP(final-tests-2) */}
         <Card className="flex flex-col justify-between rounded-card border-0 p-md shadow-md">
           <div className="flex items-center justify-between text-label-sm uppercase tracking-wide text-text-muted">
             <span>Readiness</span>
@@ -347,12 +403,20 @@ export function TestHistorySection() {
           </div>
           <div className="mt-sm">
             <div className="flex items-baseline gap-sm">
-              <span className="font-heading text-headline-lg text-foreground">{sample.readiness}</span>
-              <span className="text-body-sm text-status-strong">{sample.readinessDelta}</span>
+              <span className="font-heading text-headline-lg text-foreground">
+                {upcoming ? `${upcoming.readiness}%` : sample.readiness}
+              </span>
+              <span className="text-body-sm text-status-strong">
+                {upcoming
+                  ? `${upcoming.readiness_delta >= 0 ? "+" : ""}${upcoming.readiness_delta}`
+                  : sample.readinessDelta}
+              </span>
             </div>
-            <p className="mt-xs text-body-sm text-text-muted">{sample.readinessDetail}</p>
+            <p className="mt-xs text-body-sm text-text-muted">
+              {upcoming ? upcoming.band : sample.readinessDetail}
+            </p>
           </div>
-          <Meter value={sample.readinessBar} tone="strong" />
+          <Meter value={upcoming?.readiness ?? sample.readinessBar} tone="strong" />
         </Card>
         <Card className="flex flex-col justify-between rounded-card border-0 p-md shadow-md">
           <div className="flex items-center justify-between text-label-sm uppercase tracking-wide text-text-muted">
@@ -370,7 +434,6 @@ export function TestHistorySection() {
           </div>
           <Meter value={completedPct} tone="primary" />
         </Card>
-        {/* BACKEND_GAP(final-tests-3) */}
         <Card className="flex flex-col justify-between rounded-card border-0 p-md shadow-md">
           <div className="flex items-center justify-between text-label-sm uppercase tracking-wide text-text-muted">
             <span>Syllabus coverage</span>
@@ -378,14 +441,24 @@ export function TestHistorySection() {
           </div>
           <div className="mt-sm">
             <div className="flex items-baseline gap-sm">
-              <span className="font-heading text-headline-lg text-foreground">{sample.coverage}</span>
-              <span className="text-body-sm text-primary">{sample.coverageDetail}</span>
+              <span className="font-heading text-headline-lg text-foreground">
+                {coverage ? `${coverage.covered_topics} of ${coverage.total_topics}` : sample.coverage}
+              </span>
+              <span className="text-body-sm text-primary">
+                {coverage ? "topics with cards" : sample.coverageDetail}
+              </span>
             </div>
             <p className="mt-xs text-body-sm text-text-muted">{sample.coverageNote}</p>
           </div>
-          <Meter value={sample.coverageBar} tone="primary" />
+          <Meter
+            value={
+              coverage && coverage.total_topics > 0
+                ? Math.round((100 * coverage.covered_topics) / coverage.total_topics)
+                : sample.coverageBar
+            }
+            tone="primary"
+          />
         </Card>
-        {/* BACKEND_GAP(final-tests-1) */}
         <Card className="flex flex-col justify-between rounded-card border-0 p-md shadow-md">
           <div className="flex items-center justify-between text-label-sm uppercase tracking-wide text-text-muted">
             <span>Next final in</span>
@@ -393,10 +466,18 @@ export function TestHistorySection() {
           </div>
           <div className="mt-sm">
             <div className="flex items-baseline gap-sm">
-              <span className="font-heading text-headline-lg text-status-review">{sample.next}</span>
-              <span className="text-body-sm text-text-muted">{sample.nextDate}</span>
+              <span className="font-heading text-headline-lg text-status-review">
+                {upcoming == null ? sample.next : upcoming.days_until == null ? "—" : `${upcoming.days_until}d`}
+              </span>
+              <span className="text-body-sm text-text-muted">
+                {upcoming == null ? sample.nextDate : upcoming.exam_on ?? "No date"}
+              </span>
             </div>
-            <p className="mt-xs text-body-sm text-text-muted">{sample.nextSubject}</p>
+            <p className="mt-xs text-body-sm text-text-muted">
+              {upcoming == null
+                ? sample.nextSubject
+                : subjects.find((subject) => subject.id === upcoming.subject_id)?.name ?? "No subject"}
+            </p>
           </div>
           <Meter value={sample.nextBar} tone="review" />
         </Card>
@@ -418,14 +499,14 @@ export function TestHistorySection() {
               options={subjects.map((subject) => ({ value: subject.id, label: subject.name }))}
             />
           </div>
-          {/* BACKEND_GAP(final-tests-5) */}
           <div className={fieldClass}>
             <Select
               label="Format"
-              value="full"
-              disabled
-              title="Coming soon"
-              className="disabled:opacity-100"
+              value={format}
+              disabled={!testListOn}
+              title={testListOn ? undefined : "Coming soon"}
+              className={testListOn ? "" : "disabled:opacity-100"}
+              onChange={(event) => setFormat(event.target.value)}
               options={[
                 { value: "full", label: "Full exam" },
                 { value: "midterm", label: "Midterm" },
@@ -546,29 +627,30 @@ export function TestHistorySection() {
                 day: "numeric",
                 year: "numeric",
               });
-              const limit = minutesOf(test);
               const countLabel = questionCount(test);
               const clean = test.integrity_status === "clean";
+              const exitCount = testListOn ? test.exit_count ?? 0 : null;
+              const title =
+                testListOn && test.title
+                  ? test.title
+                  : `${names.get(test.subject_id) ?? "Subject"} test`;
               return (
                 <div
                   key={test.id}
                   className="flex flex-col gap-sm rounded-md bg-muted/40 p-md min-[1004px]:flex-row min-[1004px]:items-center"
                 >
                   <div className="min-w-0 min-[1004px]:flex-1">
-                    <p className="text-label-md font-semibold text-foreground">
-                      {/* BACKEND_GAP(final-tests-7) */}
-                      {names.get(test.subject_id) ?? "Subject"} test
-                    </p>
+                    <p className="text-label-md font-semibold text-foreground">{title}</p>
                     <p className="mt-xs text-body-sm text-text-muted">
                       {names.get(test.subject_id) ?? "Subject"}
                       {countLabel != null ? ` · ${countLabel} questions` : ""}
+                      {testListOn && active(test) && test.answered_count != null && countLabel != null
+                        ? ` · ${test.answered_count} of ${countLabel} answered`
+                        : ""}
                     </p>
                   </div>
                   <span className="text-body-sm text-text-muted min-[1004px]:w-32">{when}</span>
-                  {/* BACKEND_GAP(final-tests-6) */}
-                  <span className="text-body-sm text-text-muted min-[1004px]:w-36">
-                    {limit != null ? `${limit} min` : "—"}
-                  </span>
+                  <span className="text-body-sm text-text-muted min-[1004px]:w-36">{spentCopy(test)}</span>
                   <span className="min-[1004px]:w-40">
                     {score ? <Badge label={score.label} tone={score.tone} /> : <span className="text-body-sm text-text-muted">—</span>}
                   </span>
@@ -577,6 +659,7 @@ export function TestHistorySection() {
                   >
                     <Icon name={clean ? "check_circle" : "warning"} size="sm" />
                     {test.integrity_status}
+                    {exitCount != null ? ` · ${exitCount} exits` : ""}
                   </span>
                   <Button variant="quiet" size="sm" data-testid="test-open" onClick={() => openTest(test)}>
                     {finished(test) ? "Review" : "Open"}

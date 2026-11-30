@@ -86,4 +86,41 @@ Sidebar width `w-sidebar`, logo `h-logo`, header height `h-header`. Nav active s
 
 Keep these exports. Phase 2 changes their internals, not their names: AppShell, Sidebar, Button, Input, SecretInput, Select, Textarea, Toggle, Modal, Tabs, SegmentedControl, Badge, StatusChip, ScoreBadge, SyncStatusChip, StatCard, ProgressBar, ProgressRing, BurstProgress, DataTable, Table parts, EmptyState, ErrorState, Loader, ToastProvider, SearchInput, FilterBar, FileDropzone, QuestionCard, OptionList, AnswerEditor, FeedbackPanel, CitationList, ResultCard, SettingRow, Countdown, IntegrityBanner, FullscreenGate, EventTimeline, Heatmap, TrendChart.
 
-Also exported: Card, PageHeader, Skeleton, Drawer, Slider, Checkbox, FilterChip, ChartFrame, Icon. Toast tones stay success, error, warning, info. Map warning to `status-review` when the toast is restyled.
+Also exported: Card, PageHeader, Skeleton, Drawer, Slider, Checkbox, FilterChip, ChartFrame, Icon, ActionBar, ContentChunk, MessageList, ProgressRail, ProvenanceBadge. Toast tones stay success, error, warning, info. Map warning to `status-review` when the toast is restyled.
+
+## Tutor session
+
+Route `/tutor/`. Thin page renders `TutorSessionSection`. Shell is the existing `AppShell`. Reading column uses `max-w-reading`.
+
+| Region | Anatomy |
+|---|---|
+| Picker | `PageHeader`, `Card`, `ActionBar` of subject and topic `Button`s, resume list |
+| Rail | `ProgressRail`. Under 768: `ProgressBar` plus “N of M”. From 768: discrete steps |
+| Chunk | `Card` + `ContentChunk`. Header slot holds `ProvenanceBadge` |
+| Actions | `ActionBar`. `Go deeper` stays visible and disabled at `max_depth`, with a text explanation |
+| Check | `QuestionCard`, `OptionList` or `AnswerEditor`, `Modal` before skip |
+| Feedback | `FeedbackPanel` plus `ProvenanceBadge` text |
+| Gate | `ResultCard` and CTAs: run again, back to topics, application answer |
+| Chat | `MessageList` and `Textarea`. Streaming row, failed row with retry |
+| Credit cap | `Card` banner. Model actions disabled. Answer and skip check stay available |
+| Empty / error / load | `EmptyState`, `ErrorState`, `Loader` + `Skeleton` |
+
+## MessageList
+
+Scrollable thread. Roles `user`, `assistant`, `system`. Assistant and system bodies render through `ContentChunk`. User text is plain. Streaming row shows a cursor with `motion-safe:animate-pulse` and `motion-reduce:animate-none`. Failed row keeps prior messages and offers retry. Live region `polite`.
+
+## ContentChunk
+
+Sanitized markdown only. No raw HTML, no auto-linked URLs. Fenced code is `bg-muted`, `rounded-md`, `font-mono`, horizontal scroll inside the block. Math uses KaTeX with `trust: false` and inherits `text-foreground`. Header and footer are slots. Enter motion uses `reveal-up` at `--motion-slow` and stops under reduced motion.
+
+## ProvenanceBadge
+
+`from_source` reads “From notes”. `supplemented` reads “Supplemented”. Text is required. Tones reuse badge status pairs (`neutral`, `review`). Color is not the only signal.
+
+## ActionBar
+
+`role="group"`. Children wrap. Each child button keeps the 44px `min-h-11` target. Gap `gap-sm`.
+
+## ProgressRail
+
+Ordered outline. Current step is text plus a filled dot. Under 768 the list hides and `ProgressBar` shows “N of M”. From 768 the list shows. No new colors.

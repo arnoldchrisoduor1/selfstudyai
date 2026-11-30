@@ -1,3 +1,4 @@
+mod docx;
 mod epub;
 mod markdown;
 mod pdf;
@@ -31,6 +32,15 @@ pub fn parser_for(file_name: &str) -> Option<Box<dyn Parser>> {
         return Some(Box::new(EpubParser));
     }
     None
+}
+
+/// Extra formats used only when the ingest_stages flag is on.
+pub fn parser_for_stages(file_name: &str) -> Option<Box<dyn Parser>> {
+    let lower = file_name.to_ascii_lowercase();
+    if lower.ends_with(".docx") {
+        return Some(Box::new(docx::DocxParser));
+    }
+    parser_for(file_name)
 }
 
 pub(crate) fn strip_html(html: &str) -> String {

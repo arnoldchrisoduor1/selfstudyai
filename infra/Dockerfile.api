@@ -1,11 +1,20 @@
 FROM rust:1.90-bookworm AS build
 WORKDIR /src
+# Avast Web Shield re-signs HTTPS. The image CA bundle does not include that root,
+# so cargo fails with curl error 60. deploy.sh exports the root into this file.
+COPY infra/certs/extra-root.crt /usr/local/share/ca-certificates/extra-root.crt
+RUN if [ -s /usr/local/share/ca-certificates/extra-root.crt ]; then update-ca-certificates; fi
 COPY Cargo.toml Cargo.lock rustfmt.toml clippy.toml ./
 COPY crates ./crates
 COPY apps/desktop/src-tauri ./apps/desktop/src-tauri
-# LTO + one codegen unit OOMs a 1 GB droplet. Keep release opts, skip fat LTO.
 ENV CARGO_PROFILE_RELEASE_LTO=false \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 \
+    CARGO_HTTP_TIMEOUT=600 \
+    CARGO_HTTP_LOW_SPEED_LIMIT=0 \
+    CARGO_NET_RETRY=10
+RUN mkdir -p /usr/local/cargo \
+    && printf '%s\n' '[http]' 'timeout = 600' 'low-speed-limit = 0' 'multiplexing = false' \
+       > /usr/local/cargo/config.toml
 RUN cargo build --release -p api
 
 FROM debian:bookworm-slim

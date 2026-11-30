@@ -40,6 +40,8 @@ hex = "0.4"
 axum-extra = { version = "0.10", features = ["cookie"] }
 tower = { version = "0.5" }
 sea-orm = { workspace = true }
+utoipa = { version = "5.5", features = ["axum_extras"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 
 [dev-dependencies]
 tokio = { workspace = true }

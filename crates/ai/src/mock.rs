@@ -74,6 +74,27 @@ impl MockProvider {
         )
     }
 
+    fn preferred_kinds(content: &str) -> Vec<String> {
+        let raw = content.lines().find_map(|line| {
+            let marker = "Preferred kinds";
+            let at = line.find(marker)?;
+            let rest = &line[at + marker.len()..];
+            rest.split(':').nth(1)
+        });
+        let parsed: Vec<String> = raw
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|kind| *kind == "mcq" || *kind == "written")
+            .map(str::to_owned)
+            .collect();
+        if parsed.is_empty() {
+            vec!["mcq".into(), "written".into()]
+        } else {
+            parsed
+        }
+    }
+
     fn count_requested(content: &str) -> usize {
         content
             .lines()
@@ -92,6 +113,7 @@ impl MockProvider {
             .collect::<Vec<_>>()
             .join("\n");
         let count = Self::count_requested(&joined);
+        let kinds = Self::preferred_kinds(&joined);
         let online = joined.contains("Grounding mode: online");
         let chunk_ids = Self::extract_chunk_ids(&joined);
         let (url, excerpt) = Self::extract_url(&joined);
@@ -104,7 +126,8 @@ impl MockProvider {
                 i + 1,
                 i * 17 + 3
             );
-            if i % 2 == 0 {
+            let mcq = kinds[i % kinds.len()] == "mcq";
+            if mcq {
                 if online {
                     questions.push(serde_json::json!({
                         "kind": "mcq",

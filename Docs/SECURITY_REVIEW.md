@@ -12,6 +12,7 @@ Date: 2026-11-17. Backend hardening slice for accounts, tenant scoping, sync, an
 - **Cloud AI**: `CloudProvider` reads platform key from `CLOUD_AI_API_KEY` only; question burst generation calls `ensure_cloud_spend` when cloud is enabled and the request is authenticated.
 - Credits: reserve-before-spend helper used on cloud generation path; ledger/reserve covered in tests.
 - Export endpoint returns JSON without raw file blobs in v1 (files path documented in deploy doc).
+- Audit: `audit_log` stores the first hop of `x-forwarded-for` and the user agent. Those values are not in HTTP JSON, OpenAPI, or the access log. `auth_sessions.ip_hint` stays server-side. `AuthSessionPublic` has no `ip_hint`.
 
 ## Open / follow-up
 

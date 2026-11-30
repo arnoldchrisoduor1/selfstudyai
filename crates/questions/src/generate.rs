@@ -36,6 +36,9 @@ pub struct GenerateRequest {
     pub dedupe_threshold: f32,
     pub provider_label: String,
     pub propose_gold_for_core: bool,
+    /// When false, that kind is dropped from the generation cycle. Both true by default.
+    pub include_mcq: bool,
+    pub include_written: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -50,12 +53,19 @@ pub async fn generate_burst(
     request: GenerateRequest,
 ) -> Result<GenerateResult, QuestionsError> {
     let levels = allocate_levels(request.burst_size, &request.mix);
-    let kinds = cycle_kinds(request.burst_size);
+    let kinds = cycle_kinds(request.burst_size, request.include_mcq, request.include_written);
     let (source_blocks, allowed_chunk_ids, online_hit) =
         build_source_blocks(&request, web).await?;
 
-    let system = generation_system_prompt();
-    let user = generation_user_prompt(request.grounding, &levels, &kinds, &source_blocks);
+    let system = generation_system_prompt(request.grounding);
+    let user = generation_user_prompt(
+        request.grounding,
+        &levels,
+        &kinds,
+        &source_blocks,
+        request.topic_query.as_deref(),
+        &request.existing_stems,
+    );
     let messages = [
         ChatMessage {
             role: "system".into(),
@@ -155,15 +165,15 @@ pub async fn generate_burst(
     })
 }
 
-fn cycle_kinds(n: usize) -> Vec<QuestionKind> {
+fn cycle_kinds(n: usize, include_mcq: bool, include_written: bool) -> Vec<QuestionKind> {
+    let allowed: Vec<QuestionKind> = match (include_mcq, include_written) {
+        (true, true) => vec![QuestionKind::Mcq, QuestionKind::Written],
+        (true, false) => vec![QuestionKind::Mcq],
+        (false, true) => vec![QuestionKind::Written],
+        (false, false) => vec![QuestionKind::Mcq, QuestionKind::Written],
+    };
     (0..n)
-        .map(|i| {
-            if i % 2 == 0 {
-                QuestionKind::Mcq
-            } else {
-                QuestionKind::Written
-            }
-        })
+        .map(|i| allowed[i % allowed.len()])
         .collect()
 }
 
@@ -185,26 +195,66 @@ async fn build_source_blocks(
             Ok((blocks, Some(allowed), None))
         }
         GroundingMode::Online => {
-            let searcher = web.ok_or(QuestionsError::Invalid("online mode requires web search"))?;
-            let query = request
+            // Expert / open-knowledge mode. Model uses subject expertise; web is optional.
+            let subject = request
                 .topic_query
-                .clone()
-                .unwrap_or_else(|| "study topic".into());
-            let hits = searcher.search(&query, 3).await?;
-            let hit = hits
-                .into_iter()
-                .next()
-                .ok_or(QuestionsError::WebSearch("no search hits".into()))?;
-            let excerpt = if hit.excerpt.chars().count() > 400 {
-                hit.excerpt.chars().take(400).collect()
-            } else {
-                hit.excerpt.clone()
-            };
-            let block = wrap_untrusted(
-                &format!("url={}", hit.url),
-                &format!("{}\n{}", hit.title, excerpt),
-            );
-            Ok((vec![block], None, Some((hit.url, excerpt))))
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("the learner's current subject")
+                .to_owned();
+            let mut blocks = vec![wrap_untrusted("subject_focus", &subject)];
+            if !request.existing_stems.is_empty() {
+                let prior = request
+                    .existing_stems
+                    .iter()
+                    .take(12)
+                    .enumerate()
+                    .map(|(i, (_, stem))| format!("{}. {stem}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                blocks.push(wrap_untrusted("prior_questions", &prior));
+            }
+            for chunk in request.chunks.iter().take(3) {
+                let snippet: String = chunk.text.chars().take(500).collect();
+                if !snippet.trim().is_empty() {
+                    blocks.push(wrap_untrusted(
+                        "field_orientation_notes",
+                        &snippet,
+                    ));
+                }
+            }
+            // Optional real web orientation only — skip canned mock osmosis hits.
+            if let Some(searcher) = web {
+                let query = subject.clone();
+                if let Ok(hits) = searcher.search(&query, 2).await {
+                    for hit in hits {
+                        let looks_mock_osmosis = hit.url.contains("example.com/osmosis")
+                            || hit.excerpt.to_lowercase().contains("osmosis");
+                        if looks_mock_osmosis && !query.to_lowercase().contains("osmosis") {
+                            continue;
+                        }
+                        let excerpt = if hit.excerpt.chars().count() > 400 {
+                            hit.excerpt.chars().take(400).collect::<String>()
+                        } else {
+                            hit.excerpt.clone()
+                        };
+                        blocks.push(wrap_untrusted(
+                            &format!("url={}", hit.url),
+                            &format!("{}\n{}", hit.title, excerpt),
+                        ));
+                    }
+                }
+            }
+            let mut excerpt = format!("Expert field knowledge for: {subject}");
+            if excerpt.chars().count() > 400 {
+                excerpt = excerpt.chars().take(400).collect();
+            }
+            Ok((
+                blocks,
+                None,
+                Some(("knowledge://field-expertise".into(), excerpt)),
+            ))
         }
     }
 }

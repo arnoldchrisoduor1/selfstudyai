@@ -11,6 +11,7 @@ pub enum ApiError {
     Invalid(&'static str),
     InvalidOwned(String),
     Conflict,
+    PaymentRequired(&'static str),
     Storage(StorageError),
     Upstream(String),
 }
@@ -49,6 +50,10 @@ impl IntoResponse for ApiError {
                 json!({ "error": "invalid", "message": message }),
             ),
             Self::Conflict => (StatusCode::CONFLICT, json!({ "error": "conflict" })),
+            Self::PaymentRequired(message) => (
+                StatusCode::PAYMENT_REQUIRED,
+                json!({ "error": "credit_blocked", "message": message }),
+            ),
             Self::Storage(err) => {
                 tracing::error!(error = %err, "request failed");
                 (

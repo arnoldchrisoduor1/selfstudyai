@@ -688,6 +688,222 @@ impl MigrationTrait for Migration005AccountsSync {
     }
 }
 
+pub struct Migration006Foundations;
+
+impl MigrationName for Migration006Foundations {
+    fn name(&self) -> &str {
+        "m20241121_006_foundations"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration006Foundations {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            CREATE TABLE idempotency_keys (
+                id TEXT NOT NULL PRIMARY KEY,
+                scope TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                request_hash TEXT NOT NULL,
+                status_code INTEGER NOT NULL,
+                response_body TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (scope, idempotency_key)
+            );
+
+            CREATE TABLE feature_flags (
+                name TEXT NOT NULL PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE feature_flag_overrides (
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, name)
+            );
+
+            INSERT INTO feature_flags (name, enabled, updated_at) VALUES
+                ('openapi_export', 0, '1970-01-01T00:00:00Z'),
+                ('jobs', 0, '1970-01-01T00:00:00Z'),
+                ('audit_log', 0, '1970-01-01T00:00:00Z'),
+                ('outbox', 0, '1970-01-01T00:00:00Z');
+
+            CREATE TABLE jobs (
+                id TEXT NOT NULL PRIMARY KEY,
+                user_id TEXT,
+                kind TEXT NOT NULL,
+                status TEXT NOT NULL,
+                progress INTEGER NOT NULL,
+                error TEXT,
+                resource_table TEXT,
+                resource_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                finished_at TEXT
+            );
+            CREATE INDEX idx_jobs_resource ON jobs (resource_table, resource_id);
+
+            CREATE TABLE audit_log (
+                id TEXT NOT NULL PRIMARY KEY,
+                user_id TEXT,
+                action TEXT NOT NULL,
+                target_id TEXT,
+                ip TEXT,
+                user_agent TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX idx_audit_log_user_created ON audit_log (user_id, created_at);
+
+            CREATE TABLE outbox (
+                id TEXT NOT NULL PRIMARY KEY,
+                user_id TEXT,
+                event_type TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                delivered_at TEXT
+            );
+            CREATE INDEX idx_outbox_delivered_created ON outbox (delivered_at, created_at);
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            DROP TABLE IF EXISTS outbox;
+            DROP TABLE IF EXISTS audit_log;
+            DROP TABLE IF EXISTS jobs;
+            DROP TABLE IF EXISTS feature_flag_overrides;
+            DROP TABLE IF EXISTS feature_flags;
+            DROP TABLE IF EXISTS idempotency_keys;
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+pub struct Migration007SourceMetadata;
+
+impl MigrationName for Migration007SourceMetadata {
+    fn name(&self) -> &str {
+        "m20241121_007_source_metadata"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration007SourceMetadata {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            ALTER TABLE sources ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE sources ADD COLUMN page_count INTEGER;
+            ALTER TABLE sources ADD COLUMN author TEXT;
+            INSERT INTO feature_flags (name, enabled, updated_at)
+            VALUES ('source_metadata', 0, '1970-01-01T00:00:00Z');
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            DELETE FROM feature_flags WHERE name = 'source_metadata';
+            ALTER TABLE sources DROP COLUMN author;
+            ALTER TABLE sources DROP COLUMN page_count;
+            ALTER TABLE sources DROP COLUMN bytes;
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+pub struct Migration008Phase2;
+
+impl MigrationName for Migration008Phase2 {
+    fn name(&self) -> &str {
+        "m20241121_008_phase2"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration008Phase2 {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            INSERT INTO feature_flags (name, enabled, updated_at) VALUES
+                ('import_history', 0, '1970-01-01T00:00:00Z'),
+                ('url_import', 0, '1970-01-01T00:00:00Z'),
+                ('ingest_stages', 0, '1970-01-01T00:00:00Z'),
+                ('subject_taxonomy', 0, '1970-01-01T00:00:00Z'),
+                ('review_load', 0, '1970-01-01T00:00:00Z'),
+                ('fsrs_model', 0, '1970-01-01T00:00:00Z');
+
+            CREATE TABLE source_stages (
+                source_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL,
+                error TEXT,
+                position INTEGER NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (source_id, name)
+            );
+            CREATE INDEX idx_source_stages_position ON source_stages (source_id, position);
+
+            ALTER TABLE sources ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE sources ADD COLUMN generate_questions INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE sources ADD COLUMN ocr_requested INTEGER NOT NULL DEFAULT 0;
+
+            ALTER TABLE subjects ADD COLUMN category TEXT;
+            ALTER TABLE subjects ADD COLUMN level TEXT;
+            ALTER TABLE subjects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            ALTER TABLE subjects DROP COLUMN archived;
+            ALTER TABLE subjects DROP COLUMN level;
+            ALTER TABLE subjects DROP COLUMN category;
+            ALTER TABLE sources DROP COLUMN ocr_requested;
+            ALTER TABLE sources DROP COLUMN generate_questions;
+            ALTER TABLE sources DROP COLUMN cancel_requested;
+            DROP TABLE IF EXISTS source_stages;
+            DELETE FROM settings WHERE setting_key IN (
+                'fsrs_weights', 'maximum_interval_days', 'schedule_updated_at', 'fsrs_auto_tune'
+            ) OR setting_key LIKE '%:maximum_interval_days';
+            DELETE FROM feature_flags WHERE name IN (
+                'import_history', 'url_import', 'ingest_stages',
+                'subject_taxonomy', 'review_load', 'fsrs_model'
+            );
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
 pub struct Migrator;
 
 #[async_trait::async_trait]
@@ -699,6 +915,288 @@ impl MigratorTrait for Migrator {
             Box::new(Migration003Questions),
             Box::new(Migration004Learning),
             Box::new(Migration005AccountsSync),
+            Box::new(Migration006Foundations),
+            Box::new(Migration007SourceMetadata),
+            Box::new(Migration008Phase2),
+            Box::new(Migration009Phase3),
+            Box::new(Migration010Phase4),
+            Box::new(Migration011Phase5),
+            Box::new(Migration012Tutor),
         ]
+    }
+}
+
+pub struct Migration012Tutor;
+
+impl MigrationName for Migration012Tutor {
+    fn name(&self) -> &str {
+        "m20241125_012_tutor"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration012Tutor {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            CREATE TABLE IF NOT EXISTS tutor_sessions (
+                id TEXT PRIMARY KEY NOT NULL,
+                user_id TEXT,
+                subject_id TEXT NOT NULL,
+                topic_id TEXT NOT NULL,
+                run_id TEXT NOT NULL,
+                step INTEGER NOT NULL DEFAULT 0,
+                last_action_id TEXT,
+                last_effects_json TEXT NOT NULL DEFAULT '[]',
+                state_json TEXT NOT NULL DEFAULT '{}',
+                credit_used INTEGER NOT NULL DEFAULT 0,
+                credit_blocked INTEGER NOT NULL DEFAULT 0,
+                last_activity_at TEXT NOT NULL,
+                ended_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS tutor_topic_runs (
+                id TEXT PRIMARY KEY NOT NULL,
+                user_id TEXT,
+                subject_id TEXT NOT NULL,
+                topic_id TEXT NOT NULL,
+                run_id TEXT NOT NULL,
+                needs_review INTEGER NOT NULL DEFAULT 0,
+                learner_state_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS tutor_messages (
+                id TEXT PRIMARY KEY NOT NULL,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                chunk_id TEXT,
+                streaming_finished INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS tutor_chunks (
+                id TEXT PRIMARY KEY NOT NULL,
+                session_id TEXT NOT NULL,
+                outline_index INTEGER NOT NULL,
+                provenance TEXT NOT NULL,
+                text TEXT NOT NULL,
+                citation_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_tutor_sessions_user ON tutor_sessions (user_id, last_activity_at);
+            CREATE INDEX IF NOT EXISTS idx_tutor_messages_session ON tutor_messages (session_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_tutor_runs_topic ON tutor_topic_runs (subject_id, topic_id);
+
+            ALTER TABLE attempts ADD COLUMN source TEXT;
+            ALTER TABLE attempts ADD COLUMN topic_id TEXT;
+            ALTER TABLE attempts ADD COLUMN run_id TEXT;
+            ALTER TABLE attempts ADD COLUMN covers_chunk_id TEXT;
+            ALTER TABLE attempts ADD COLUMN provenance TEXT;
+
+            INSERT INTO settings (id, setting_key, value, created_at, updated_at) VALUES
+                ('sys-tutor-chunk-words', 'learning_tutor_chunk_words', '125', '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z'),
+                ('sys-tutor-check-every', 'learning_tutor_check_every', '3', '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z'),
+                ('sys-tutor-max-reteach', 'learning_tutor_max_reteach', '2', '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z'),
+                ('sys-tutor-max-depth', 'learning_tutor_max_depth', '3', '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z'),
+                ('sys-tutor-app-thresh', 'learning_tutor_application_threshold', '0.7', '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z'),
+                ('sys-tutor-daily-cap', 'learning_tutor_daily_points_cap', '75', '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z'),
+                ('sys-tutor-session-cap', 'learning_tutor_session_credit_cap', '25', '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z'),
+                ('sys-tutor-idle-days', 'learning_tutor_idle_days', '7', '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z');
+
+            INSERT INTO feature_flags (name, enabled, updated_at) VALUES
+                ('tutor_mode', 0, '1970-01-01T00:00:00Z');
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            DROP TABLE IF EXISTS tutor_chunks;
+            DROP TABLE IF EXISTS tutor_messages;
+            DROP TABLE IF EXISTS tutor_topic_runs;
+            DROP TABLE IF EXISTS tutor_sessions;
+            DELETE FROM settings WHERE setting_key LIKE 'learning_tutor_%';
+            DELETE FROM feature_flags WHERE name = 'tutor_mode';
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+pub struct Migration009Phase3;
+
+impl MigrationName for Migration009Phase3 {
+    fn name(&self) -> &str {
+        "m20241122_009_phase3"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration009Phase3 {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            INSERT INTO feature_flags (name, enabled, updated_at) VALUES
+                ('flashcard_ratings', 0, '1970-01-01T00:00:00Z'),
+                ('exam_plan', 0, '1970-01-01T00:00:00Z'),
+                ('curriculum', 0, '1970-01-01T00:00:00Z'),
+                ('gold_stats', 0, '1970-01-01T00:00:00Z'),
+                ('knowledge_score', 0, '1970-01-01T00:00:00Z'),
+                ('retention_series', 0, '1970-01-01T00:00:00Z'),
+                ('deck_export', 0, '1970-01-01T00:00:00Z');
+
+            CREATE TABLE card_buries (
+                user_id TEXT NOT NULL DEFAULT '',
+                question_id TEXT NOT NULL,
+                buried_until TEXT NOT NULL,
+                PRIMARY KEY (user_id, question_id)
+            );
+
+            ALTER TABLE subjects ADD COLUMN exam_on TEXT;
+            ALTER TABLE questions ADD COLUMN gold_at TEXT;
+            UPDATE questions SET gold_at = created_at WHERE is_gold = 1 AND gold_at IS NULL;
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            ALTER TABLE questions DROP COLUMN gold_at;
+            ALTER TABLE subjects DROP COLUMN exam_on;
+            DROP TABLE IF EXISTS card_buries;
+            DELETE FROM feature_flags WHERE name IN (
+                'flashcard_ratings', 'exam_plan', 'curriculum', 'gold_stats',
+                'knowledge_score', 'retention_series', 'deck_export'
+            );
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+pub struct Migration010Phase4;
+
+impl MigrationName for Migration010Phase4 {
+    fn name(&self) -> &str {
+        "m20241122_010_phase4"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration010Phase4 {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            INSERT INTO feature_flags (name, enabled, updated_at) VALUES
+                ('inference_mode', 0, '1970-01-01T00:00:00Z'),
+                ('quiz_sessions', 0, '1970-01-01T00:00:00Z'),
+                ('test_list', 0, '1970-01-01T00:00:00Z'),
+                ('exam_transcript', 0, '1970-01-01T00:00:00Z'),
+                ('streak_milestones', 0, '1970-01-01T00:00:00Z'),
+                ('cited_answers', 0, '1970-01-01T00:00:00Z');
+
+            CREATE TABLE inference_mode (
+                user_id TEXT NOT NULL PRIMARY KEY,
+                mode TEXT NOT NULL,
+                provider_id TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            ALTER TABLE tests ADD COLUMN title TEXT;
+            ALTER TABLE tests ADD COLUMN format TEXT NOT NULL DEFAULT 'full_exam';
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            ALTER TABLE tests DROP COLUMN format;
+            ALTER TABLE tests DROP COLUMN title;
+            DROP TABLE IF EXISTS inference_mode;
+            DELETE FROM feature_flags WHERE name IN (
+                'inference_mode', 'quiz_sessions', 'test_list',
+                'exam_transcript', 'streak_milestones', 'cited_answers'
+            );
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+pub struct Migration011Phase5;
+
+impl MigrationName for Migration011Phase5 {
+    fn name(&self) -> &str {
+        "m20241122_011_phase5"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration011Phase5 {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            INSERT INTO feature_flags (name, enabled, updated_at) VALUES
+                ('sync_status', 0, '1970-01-01T00:00:00Z'),
+                ('credits_plan', 0, '1970-01-01T00:00:00Z'),
+                ('points_breakdown', 0, '1970-01-01T00:00:00Z'),
+                ('study_time', 0, '1970-01-01T00:00:00Z'),
+                ('reporting_window', 0, '1970-01-01T00:00:00Z'),
+                ('activity_feed', 0, '1970-01-01T00:00:00Z'),
+                ('analytics_export', 0, '1970-01-01T00:00:00Z');
+
+            CREATE TABLE credit_plans (
+                user_id TEXT NOT NULL PRIMARY KEY,
+                tier TEXT NOT NULL DEFAULT 'prepaid',
+                reset_at TEXT,
+                auto_reload_enabled INTEGER NOT NULL DEFAULT 0,
+                auto_reload_threshold INTEGER,
+                auto_reload_amount INTEGER
+            );
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            DROP TABLE IF EXISTS credit_plans;
+            DELETE FROM settings WHERE setting_key = 'semester_start' OR setting_key LIKE '%:semester_start';
+            DELETE FROM feature_flags WHERE name IN (
+                'sync_status', 'credits_plan', 'points_breakdown', 'study_time',
+                'reporting_window', 'activity_feed', 'analytics_export'
+            );
+            "#,
+        )
+        .await?;
+        Ok(())
     }
 }

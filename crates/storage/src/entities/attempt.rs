@@ -24,6 +24,11 @@ pub struct Model {
     pub version: i32,
     pub deleted_at: Option<String>,
     pub created_at: String,
+    pub source: Option<String>,
+    pub topic_id: Option<String>,
+    pub run_id: Option<String>,
+    pub covers_chunk_id: Option<String>,
+    pub provenance: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -1,0 +1,589 @@
+import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/router";
+
+import { ActionBar } from "@self-study/ui/ActionBar";
+import { AnswerEditor } from "@self-study/ui/AnswerEditor";
+import { Button } from "@self-study/ui/Button";
+import { Card } from "@self-study/ui/Card";
+import { ContentChunk } from "@self-study/ui/ContentChunk";
+import { EmptyState } from "@self-study/ui/EmptyState";
+import { ErrorState } from "@self-study/ui/ErrorState";
+import { FeedbackPanel } from "@self-study/ui/FeedbackPanel";
+import { Loader } from "@self-study/ui/Loader";
+import { MessageList, type MessageListItem } from "@self-study/ui/MessageList";
+import { Modal } from "@self-study/ui/Modal";
+import { OptionList } from "@self-study/ui/OptionList";
+import { PageHeader } from "@self-study/ui/PageHeader";
+import { ProgressRail } from "@self-study/ui/ProgressRail";
+import { ProvenanceBadge, type Provenance } from "@self-study/ui/ProvenanceBadge";
+import { QuestionCard } from "@self-study/ui/QuestionCard";
+import { ResultCard } from "@self-study/ui/ResultCard";
+import { Skeleton } from "@self-study/ui/Skeleton";
+import { Textarea } from "@self-study/ui/Textarea";
+import {
+  ApiError,
+  getTutorSession,
+  listSources,
+  listSubjects,
+  listTopics,
+  listTutorSessions,
+  restartTutorSession,
+  startTutorSession,
+  tutorAct,
+  tutorAnswer,
+  tutorChat,
+  type QuestionPublic,
+  type Subject,
+  type Topic,
+  type TutorMessage,
+  type TutorSessionSummary,
+  type TutorSessionView,
+} from "@/lib/api-client";
+import { basePath } from "@/lib/nav";
+
+function actionId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function asProvenance(value: string | null | undefined): Provenance {
+  if (value === "supplemented") return "supplemented";
+  return "from_source";
+}
+
+function optionLabels(options: QuestionPublic["options"]): string[] {
+  if (!Array.isArray(options)) return [];
+  return options.filter((item): item is string => typeof item === "string");
+}
+
+function toMessages(rows: TutorMessage[], pending: MessageListItem | null): MessageListItem[] {
+  const saved: MessageListItem[] = rows.map((row) => ({
+    id: row.id,
+    role: row.role,
+    content: row.content,
+    status: row.streaming_finished ? "complete" : "streaming",
+  }));
+  return pending ? [...saved, pending] : saved;
+}
+
+export function TutorSessionSection({ sessionId }: { sessionId: string }) {
+  const router = useRouter();
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [subjects, setSubjects] = useState<Subject[] | null>(null);
+  const [topics, setTopics] = useState<Topic[]>([]);
+  const [sessions, setSessions] = useState<TutorSessionSummary[]>([]);
+  const [subjectId, setSubjectId] = useState("");
+  const [topicId, setTopicId] = useState("");
+  const [session, setSession] = useState<TutorSessionView | null>(null);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [error, setError] = useState("The tutor did not respond.");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [written, setWritten] = useState("");
+  const [chatText, setChatText] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
+  const [pendingMessage, setPendingMessage] = useState<MessageListItem | null>(null);
+  const [confirm, setConfirm] = useState<"skip_check" | "skip_topic" | null>(null);
+  const [failedChat, setFailedChat] = useState<string | null>(null);
+
+  const loadPicker = useCallback(async () => {
+    const [subjectRows, sessionRows] = await Promise.all([listSubjects(), listTutorSessions()]);
+    setSubjects(subjectRows);
+    setSessions(sessionRows.filter((row) => !row.ended_at));
+    const first = subjectRows[0]?.id ?? "";
+    setSubjectId((current) => current || first);
+  }, []);
+
+  const loadSession = useCallback(async (id: string) => {
+    const view = await getTutorSession(id);
+    setSession(view);
+    setSelected(null);
+    setWritten("");
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    setStatus("loading");
+    const task = sessionId
+      ? loadSession(sessionId).then(() => loadPicker())
+      : loadPicker();
+    task
+      .then(() => {
+        if (live) setStatus("ready");
+      })
+      .catch((err: unknown) => {
+        if (!live) return;
+        setError(err instanceof ApiError && err.status === 404 ? "Tutor mode is off." : "The tutor did not respond.");
+        setStatus("error");
+      });
+    return () => {
+      live = false;
+    };
+  }, [sessionId, loadPicker, loadSession]);
+
+  useEffect(() => {
+    if (!subjectId) {
+      setTopics([]);
+      return;
+    }
+    let live = true;
+    listSources(subjectId)
+      .then(async (sources) => {
+        const groups = await Promise.all(sources.map((source) => listTopics(source.id)));
+        if (!live) return;
+        const flat = groups.flat();
+        setTopics(flat);
+        setTopicId((current) => (flat.some((topic) => topic.id === current) ? current : flat[0]?.id ?? ""));
+      })
+      .catch(() => {
+        if (live) setTopics([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [subjectId]);
+
+  async function openSession(id: string) {
+    await router.push(`${basePath}/tutor/?id=${encodeURIComponent(id)}`);
+  }
+
+  async function applyView(next: TutorSessionView) {
+    setSession(next);
+    setSelected(null);
+    setWritten("");
+    if (next.session_id !== sessionId) await openSession(next.session_id);
+  }
+
+  async function run(task: () => Promise<TutorSessionView>) {
+    if (busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await applyView(await task());
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 402) {
+        setSession((current) => (current ? { ...current, credit_blocked: true } : current));
+        setNotice("Session credit cap reached. Already-served checks can still be answered.");
+        return;
+      }
+      if (err instanceof ApiError && err.status === 409) {
+        setNotice("That step changed. Reloading the session.");
+        if (sessionId) await loadSession(sessionId).catch(() => undefined);
+        return;
+      }
+      setNotice("The tutor action failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendChat(text: string) {
+    if (!session || session.credit_blocked || session.ended_at) return;
+    const body = text.trim();
+    if (!body) return;
+    setChatBusy(true);
+    setFailedChat(null);
+    setPendingMessage({ id: "pending-stream", role: "assistant", content: "", status: "streaming" });
+    try {
+      const streamed = await tutorChat(session.session_id, body);
+      setPendingMessage({ id: "pending-stream", role: "assistant", content: streamed, status: "streaming" });
+      const fresh = await getTutorSession(session.session_id);
+      setSession(fresh);
+      setPendingMessage(null);
+      setChatText("");
+    } catch (err) {
+      setPendingMessage({
+        id: "pending-failed",
+        role: "assistant",
+        content: body,
+        status: "failed",
+      });
+      setFailedChat(body);
+      if (err instanceof ApiError && err.status === 402) {
+        setSession((current) => (current ? { ...current, credit_blocked: true } : current));
+      }
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
+  if (status === "loading") {
+    return (
+      <div className="flex flex-col gap-md" data-testid="tutor-loading">
+        <Skeleton className="h-11 w-48" />
+        <Loader label="Loading tutor" />
+      </div>
+    );
+  }
+  if (status === "error") {
+    return <ErrorState title="Tutor unavailable" message={error} onRetry={() => router.reload()} />;
+  }
+  if (!sessionId || !session) {
+    if (!subjects || subjects.length === 0) {
+      return (
+        <EmptyState
+          title="No subjects yet"
+          message="Add a subject and a source, then start a tutor topic."
+          data-testid="tutor-empty"
+        />
+      );
+    }
+    return (
+      <section className="flex w-full min-w-0 flex-col gap-lg" data-testid="tutor-picker">
+        <PageHeader title="Tutor" eyebrow="Study" description="Pick a topic or resume an open session." />
+        <Card className="flex flex-col gap-md">
+          <p className="text-label-md text-text-muted">Subject</p>
+          <ActionBar label="Subjects">
+            {subjects.map((subject) => (
+              <Button
+                key={subject.id}
+                variant={subject.id === subjectId ? "primary" : "secondary"}
+                data-testid="tutor-subject"
+                onClick={() => setSubjectId(subject.id)}
+              >
+                {subject.name}
+              </Button>
+            ))}
+          </ActionBar>
+          <p className="text-label-md text-text-muted">Topic</p>
+          {topics.length === 0 ? (
+            <EmptyState title="No topics" message="This subject has no retrieved notes yet." />
+          ) : (
+            <ActionBar label="Topics">
+              {topics.map((topic) => (
+                <Button
+                  key={topic.id}
+                  variant={topic.id === topicId ? "primary" : "secondary"}
+                  data-testid="tutor-topic"
+                  onClick={() => setTopicId(topic.id)}
+                >
+                  {topic.title}
+                </Button>
+              ))}
+            </ActionBar>
+          )}
+          <ActionBar>
+            <Button
+              disabled={!topicId}
+              data-testid="tutor-start"
+              onClick={() =>
+                run(() => startTutorSession({ subject_id: subjectId, topic_id: topicId }))
+              }
+            >
+              Start topic
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={!subjectId}
+              data-testid="tutor-weak"
+              onClick={() => run(() => startTutorSession({ subject_id: subjectId }))}
+            >
+              Weak topic
+            </Button>
+          </ActionBar>
+        </Card>
+        <Card className="flex flex-col gap-sm">
+          <h2 className="font-heading text-headline-sm text-foreground">Resume</h2>
+          {sessions.length === 0 ? (
+            <p className="text-body-sm text-text-muted">No open tutor sessions.</p>
+          ) : (
+            <ActionBar label="Open sessions">
+              {sessions.map((row) => (
+                <Button key={row.id} variant="secondary" data-testid="tutor-resume" onClick={() => openSession(row.id)}>
+                  Resume {row.topic_id.slice(0, 8)}
+                </Button>
+              ))}
+            </ActionBar>
+          )}
+        </Card>
+      </section>
+    );
+  }
+
+  const blocked = session.credit_blocked;
+  const ended = Boolean(session.ended_at);
+  const depthCapped = session.depth_reached >= session.max_depth;
+  const question = session.pending_check?.question ?? null;
+  const application = session.phase === "gate_passed" ? session.application_question : null;
+  const activeQuestion = question ?? application;
+  const options = activeQuestion ? optionLabels(activeQuestion.options) : [];
+  const messages = toMessages(session.messages, pendingMessage);
+  const railIndex = session.outline.findIndex((step) => step.id === session.current_chunk?.id);
+  const currentIndex = railIndex >= 0 ? railIndex : 0;
+
+  return (
+    <section
+      className="flex w-full min-w-0 flex-col gap-lg"
+      data-testid="tutor-session"
+      data-step={session.step}
+      data-phase={session.phase}
+    >
+      <PageHeader
+        title="Tutor"
+        eyebrow="Study"
+        description={blocked ? "Credit cap reached for this session." : "Work through the outline, then the check."}
+      />
+      {notice ? (
+        <Card data-testid="tutor-notice">
+          <p className="text-body-md text-foreground">{notice}</p>
+        </Card>
+      ) : null}
+      {blocked ? (
+        <Card data-testid="tutor-credit-blocked" className="border-status-review-border bg-status-review-bg">
+          <p className="text-body-md text-foreground">
+            Credit cap reached. Teaching actions that call the model stay off. A check already on screen can still be answered or skipped.
+          </p>
+        </Card>
+      ) : null}
+      {ended ? (
+        <Card data-testid="tutor-ended">
+          <p className="text-body-md text-foreground">This session ended after it sat idle. Start the topic again to continue.</p>
+        </Card>
+      ) : null}
+      <div className="grid grid-cols-1 items-start gap-lg xl:grid-cols-[16rem_minmax(0,1fr)]">
+        <ProgressRail
+          steps={session.outline.map((step, index) => ({ id: step.id, label: `Chunk ${index + 1}` }))}
+          currentIndex={currentIndex}
+        />
+        <div className="mx-auto flex w-full min-w-0 max-w-reading flex-col gap-lg">
+          {session.current_chunk ? (
+            <Card>
+              <ContentChunk
+                markdown={session.current_chunk.text}
+                data-testid="tutor-chunk"
+                header={
+                  <ProvenanceBadge provenance={asProvenance(session.current_chunk.provenance)} />
+                }
+              />
+            </Card>
+          ) : (
+            <EmptyState title="No chunk" message="This session has no current passage." />
+          )}
+
+          {session.phase === "teaching" && !ended ? (
+            <div className="flex flex-col gap-sm">
+              <ActionBar>
+                <Button
+                  data-testid="tutor-got-it"
+                  disabled={blocked || busy}
+                  onClick={() =>
+                    run(() =>
+                      tutorAct(session.session_id, {
+                        action: "got_it",
+                        action_id: actionId("got"),
+                        expected_step: session.step,
+                      }),
+                    )
+                  }
+                >
+                  Got it
+                </Button>
+                <Button
+                  variant="secondary"
+                  data-testid="tutor-go-deeper"
+                  disabled={blocked || depthCapped || busy}
+                  onClick={() =>
+                    run(() =>
+                      tutorAct(session.session_id, {
+                        action: "go_deeper",
+                        action_id: actionId("deep"),
+                        expected_step: session.step,
+                      }),
+                    )
+                  }
+                >
+                  Go deeper
+                </Button>
+                <Button
+                  variant="secondary"
+                  data-testid="tutor-explain"
+                  disabled={blocked || busy}
+                  onClick={() =>
+                    run(() =>
+                      tutorAct(session.session_id, {
+                        action: "explain_differently",
+                        action_id: actionId("explain"),
+                        expected_step: session.step,
+                      }),
+                    )
+                  }
+                >
+                  Explain differently
+                </Button>
+                <Button
+                  variant="quiet"
+                  data-testid="tutor-skip-topic"
+                  disabled={busy}
+                  onClick={() => setConfirm("skip_topic")}
+                >
+                  Skip topic
+                </Button>
+              </ActionBar>
+              {depthCapped ? (
+                <p className="text-body-sm text-text-muted" data-testid="tutor-deeper-cap">
+                  Depth cap reached. Go deeper stays off until the next chunk.
+                </p>
+              ) : null}
+              {session.suggest_move_on ? (
+                <p className="text-body-sm text-text-muted">This chunk has been retaught enough. Move on when you are ready.</p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {activeQuestion && !ended ? (
+            <Card data-testid={application ? "tutor-application" : "tutor-check"}>
+              <QuestionCard
+                stem={activeQuestion.stem}
+                kind={activeQuestion.kind}
+                cognitiveLevel={activeQuestion.cognitive_level}
+                grounding={activeQuestion.grounding}
+              >
+                <ProvenanceBadge
+                  provenance={asProvenance(session.pending_check?.provenance ?? session.current_chunk?.provenance)}
+                />
+                {session.pending_check?.is_reteach_followup ? (
+                  <p className="text-body-sm text-text-muted" data-testid="tutor-reteach">
+                    Fresh check after the reteach. Same passage.
+                  </p>
+                ) : null}
+                {options.length > 0 ? (
+                  <OptionList options={options} value={selected} onChange={setSelected} data-testid="tutor-options" />
+                ) : (
+                  <AnswerEditor value={written} onChange={(event) => setWritten(event.target.value)} />
+                )}
+                <ActionBar>
+                  <Button
+                    data-testid="tutor-answer"
+                    disabled={options.length > 0 ? !selected : written.trim().length === 0}
+                    onClick={() =>
+                      run(() =>
+                        tutorAnswer(session.session_id, {
+                          action_id: actionId("answer"),
+                          expected_step: session.step,
+                          question_id: activeQuestion.id,
+                          selected_option: selected ?? undefined,
+                          answer_text: options.length > 0 ? undefined : written,
+                        }),
+                      )
+                    }
+                  >
+                    Submit answer
+                  </Button>
+                  {question ? (
+                    <Button variant="quiet" data-testid="tutor-skip-check" onClick={() => setConfirm("skip_check")}>
+                      Skip check
+                    </Button>
+                  ) : null}
+                </ActionBar>
+              </QuestionCard>
+            </Card>
+          ) : null}
+
+          {session.feedback ? (
+            <div data-testid="tutor-feedback">
+              <FeedbackPanel
+                score={session.feedback.score}
+                verdict={session.feedback.score >= 0.7 ? "Recorded" : "Recorded"}
+                citations={{ type: session.feedback.provenance ?? undefined }}
+              />
+              <ProvenanceBadge provenance={asProvenance(session.feedback.provenance)} />
+            </div>
+          ) : null}
+
+          {session.phase === "gate_failed" ? (
+            <div data-testid="tutor-gate-fail">
+              <ResultCard sourceTitle="Tutor" topicTitle="Application gate">
+                The mean of the latest check scores is below the threshold. The topic stays marked for review. Run it again when you want another pass.
+              </ResultCard>
+              <ActionBar>
+                <Button
+                  data-testid="tutor-restart"
+                  onClick={() =>
+                    run(() =>
+                      restartTutorSession(session.session_id, {
+                        action_id: actionId("restart"),
+                        expected_step: session.step,
+                      }),
+                    )
+                  }
+                >
+                  Run topic again
+                </Button>
+                <Button variant="secondary" onClick={() => router.push(`${basePath}/tutor/`)}>
+                  Back to topics
+                </Button>
+              </ActionBar>
+            </div>
+          ) : null}
+
+          {session.phase === "topic_done" ? (
+            <div data-testid="tutor-topic-done">
+              <ResultCard sourceTitle="Tutor" topicTitle="Topic complete">
+                This run is finished. {session.needs_review ? "The topic still needs review." : "The application gate passed."}
+              </ResultCard>
+            </div>
+          ) : null}
+
+          <Card className="flex flex-col gap-sm">
+            <h2 className="font-heading text-headline-sm text-foreground">Ask</h2>
+            <MessageList
+              messages={messages}
+              data-testid="tutor-messages"
+              onRetry={() => {
+                if (failedChat) void sendChat(failedChat);
+              }}
+            />
+            <Textarea
+              label="Message"
+              value={chatText}
+              disabled={chatBusy || blocked || ended}
+              data-testid="tutor-chat"
+              onChange={(event) => setChatText(event.target.value)}
+            />
+            <Button
+              data-testid="tutor-chat-send"
+              disabled={chatBusy || blocked || ended || chatText.trim().length === 0}
+              onClick={() => void sendChat(chatText)}
+            >
+              Send
+            </Button>
+          </Card>
+        </div>
+      </div>
+
+      <Modal
+        open={confirm !== null}
+        title={confirm === "skip_check" ? "Skip this check?" : "Skip this topic?"}
+        onClose={() => setConfirm(null)}
+        data-testid="tutor-confirm"
+      >
+        <p className="mb-md text-body-md text-text-muted">
+          {confirm === "skip_check"
+            ? "Skipping writes a zero for this check. It does not reteach the chunk."
+            : "Skipping leaves this topic. The session stays saved."}
+        </p>
+        <ActionBar>
+          <Button variant="secondary" onClick={() => setConfirm(null)}>
+            Cancel
+          </Button>
+          <Button
+            data-testid="tutor-confirm-yes"
+            onClick={() => {
+              const kind = confirm;
+              setConfirm(null);
+              if (!kind) return;
+              void run(() =>
+                tutorAct(session.session_id, {
+                  action: kind,
+                  action_id: actionId(kind),
+                  expected_step: session.step,
+                }),
+              );
+            }}
+          >
+            Confirm
+          </Button>
+        </ActionBar>
+      </Modal>
+    </section>
+  );
+}

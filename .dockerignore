@@ -1,8 +1,14 @@
 target
 **/target
+vendor
+/vendor
+vendor
+/vendor
 **/node_modules
 **/.next
 **/out
+!apps/web/out
+!apps/web/out/**
 .git
 .cursor
 e2e

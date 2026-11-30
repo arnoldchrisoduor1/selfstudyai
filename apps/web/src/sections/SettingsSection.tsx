@@ -17,7 +17,7 @@ import { AiModelsPanel } from "@/components/AiModelsPanel";
 import { QuestionsSettingsPanel } from "@/components/QuestionsSettingsPanel";
 import { StudyFsrsPanel } from "@/components/StudyFsrsPanel";
 import { useSettings } from "@/hooks/useSettings";
-import { getDashboard } from "@/lib/api-client";
+import { getDashboard, getLearningSettings } from "@/lib/api-client";
 import { basePath } from "@/lib/nav";
 import { settingsPlaceholder } from "@/lib/placeholders/settings";
 
@@ -45,6 +45,7 @@ export function SettingsSection() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [due, setDue] = useState<number | null>(null);
+  const [cycle, setCycle] = useState<string | null>(null);
 
   useEffect(() => {
     if (profile) setDisplayName(profile.display_name);
@@ -58,6 +59,13 @@ export function SettingsSection() {
       })
       .catch(() => {
         if (live) setDue(null);
+      });
+    getLearningSettings()
+      .then((resolved) => {
+        if (live) setCycle(resolved.settings.schedule_updated_at ?? null);
+      })
+      .catch(() => {
+        if (live) setCycle(null);
       });
     return () => {
       live = false;
@@ -157,8 +165,9 @@ export function SettingsSection() {
               <p className="text-body-sm text-text-muted">
                 Your memory model calculates optimal recall dates based on actual recall intervals.
               </p>
-              {/* BACKEND_GAP(settings-8) */}
-              <p className="text-label-sm text-text-muted">Cycle updated: {settingsPlaceholder.cycleUpdated}</p>
+              <p className="text-label-sm text-text-muted">
+                Cycle updated: {cycle ?? settingsPlaceholder.cycleUpdated}
+              </p>
             </Card>
           ) : null}
         </div>

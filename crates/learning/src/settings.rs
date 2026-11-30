@@ -21,6 +21,7 @@ pub fn resolve_learning_settings(layers: SettingsLayers) -> ResolvedLearningSett
         timezone: SettingSource::System,
         points: SettingSource::System,
         test_defaults: SettingSource::System,
+        tutor: SettingSource::System,
     };
 
     apply_patch(
@@ -82,6 +83,12 @@ fn apply_patch(
         settings.test_defaults = v.clone();
         sources.test_defaults = source;
     }
+    if let Some(ref v) = patch.tutor {
+        if let Ok(normalized) = v.clone().normalized() {
+            settings.tutor = normalized;
+            sources.tutor = source;
+        }
+    }
 }
 
 pub fn merge_patch(base: &LearningSettings, patch: &LearningSettingsPatch) -> LearningSettings {
@@ -110,6 +117,11 @@ pub fn merge_patch(base: &LearningSettings, patch: &LearningSettingsPatch) -> Le
     if let Some(ref v) = patch.test_defaults {
         out.test_defaults = v.clone();
     }
+    if let Some(ref v) = patch.tutor {
+        if let Ok(normalized) = v.clone().normalized() {
+            out.tutor = normalized;
+        }
+    }
     out.streak.daily_goal_questions = out.daily_goal;
     out
 }
@@ -124,6 +136,7 @@ pub fn patch_from_settings(settings: &LearningSettings) -> LearningSettingsPatch
         rating_thresholds: Some(settings.rating_thresholds.clone()),
         points: Some(settings.points.clone()),
         test_defaults: Some(settings.test_defaults.clone()),
+        tutor: Some(settings.tutor.clone()),
     }
 }
 

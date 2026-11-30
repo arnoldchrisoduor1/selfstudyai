@@ -6,14 +6,19 @@ import { Card } from "@self-study/ui/Card";
 import { Icon } from "@self-study/ui/Icon";
 import { Input } from "@self-study/ui/Input";
 import { Loader } from "@self-study/ui/Loader";
+import { SettingRow } from "@self-study/ui/SettingRow";
 import { Slider } from "@self-study/ui/Slider";
 import { Toggle } from "@self-study/ui/Toggle";
 import { useToast } from "@self-study/ui/useToast";
 
 import {
+  clearLearningOverride,
   getDashboard,
+  getDueProjection,
   getDueQueue,
   getLearningSettings,
+  listFlags,
+  resetFsrs,
   getPointsLedger,
   getQuestionSettings,
   listSubjects,
@@ -54,6 +59,7 @@ interface SubjectRow {
   subject: Subject;
   due: number | null;
   retention: number | null;
+  interval: number | null;
   custom: boolean;
 }
 
@@ -77,6 +83,10 @@ export function StudyFsrsPanel() {
   const [advanced, setAdvanced] = useState(false);
   const [loading, setLoading] = useState(true);
   const [dirty, setDirty] = useState(false);
+  const [projected, setProjected] = useState<number | null>(null);
+  const [fsrs, setFsrs] = useState(false);
+  const [weights, setWeights] = useState("");
+  const [examOn, setExamOn] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -91,6 +101,8 @@ export function StudyFsrsPanel() {
       if (learning.status === "fulfilled") {
         setResolved(learning.value);
         setDraft(learning.value.settings);
+        setFsrs("fsrs_weights" in learning.value.settings);
+        setWeights((learning.value.settings.fsrs_weights ?? []).join(", "));
       }
       if (question.status === "fulfilled") {
         setQuestions(question.value);
@@ -111,6 +123,8 @@ export function StudyFsrsPanel() {
             subject,
             due: due.status === "fulfilled" ? due.value.length : null,
             retention: settings.status === "fulfilled" ? settings.value.settings.desired_retention : null,
+            interval:
+              settings.status === "fulfilled" ? settings.value.settings.maximum_interval_days ?? null : null,
             custom: settings.status === "fulfilled" && settings.value.sources.desired_retention === "subject",
           };
         }),
@@ -120,10 +134,32 @@ export function StudyFsrsPanel() {
         setLoading(false);
       }
     });
+    listFlags()
+      .then((body) => {
+        if (live) setExamOn(body.flags.exam_plan === true);
+      })
+      .catch(() => {
+        if (live) setExamOn(false);
+      });
     return () => {
       live = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!draft) return;
+    let cancelled = false;
+    getDueProjection(draft.desired_retention)
+      .then((row) => {
+        if (!cancelled) setProjected(row.projected_daily_cards);
+      })
+      .catch(() => {
+        if (!cancelled) setProjected(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [draft]);
 
   if (loading || !draft) return <Loader label="Loading study settings" />;
 
@@ -145,6 +181,15 @@ export function StudyFsrsPanel() {
         review_new_ratio: draft.review_new_ratio,
         timezone: draft.timezone,
         test_defaults: draft.test_defaults,
+        tutor: draft.tutor,
+        ...(fsrs
+          ? {
+              fsrs_weights: weights.trim()
+                ? weights.split(",").map((part) => Number(part.trim()))
+                : null,
+              maximum_interval_days: draft.maximum_interval_days ?? null,
+            }
+          : {}),
       });
       setResolved(next);
       setDraft(next.settings);
@@ -239,8 +284,10 @@ export function StudyFsrsPanel() {
         <div className="flex items-start gap-sm rounded-md bg-primary-subtle p-md text-body-sm text-text-muted">
           <Icon name="info" size="sm" className="text-primary" />
           <p>
-            Estimated daily volume: {dueToday ?? "—"} cards due now across {subjectCount} subjects.
-            {/* BACKEND_GAP(settings-1) */} {settingsPlaceholder.volumeNote}
+            Estimated daily volume:{" "}
+            {projected == null
+              ? `${dueToday ?? "—"} cards due now across ${subjectCount} subjects. ${settingsPlaceholder.volumeNote}`
+              : `${projected} cards/day at this retention. Not saved.`}
           </p>
         </div>
       </Card>
@@ -281,14 +328,43 @@ export function StudyFsrsPanel() {
         <div className="flex items-center justify-between gap-md">
           <div>
             <h3 className="font-heading text-headline-sm text-foreground">Advanced parameters</h3>
-            {/* BACKEND_GAP(settings-2) */}
-            <p className="text-body-sm text-text-muted">{settingsPlaceholder.weightsNote}</p>
+            <p className="text-body-sm text-text-muted">
+              {fsrs ? "17 weights. Leave empty to use the crate default." : settingsPlaceholder.weightsNote}
+            </p>
           </div>
-          <Button variant="quiet" onClick={() => setAdvanced((open) => !open)}>
-            {settingsPlaceholder.weightsCount}
-            <Icon name={advanced ? "expand_less" : "expand_more"} size="sm" />
-          </Button>
+          <div className="flex items-center gap-sm">
+            {fsrs ? (
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  void resetFsrs().then((next) => {
+                    setResolved(next);
+                    setDraft(next.settings);
+                    setWeights("");
+                    push("FSRS weights reset", "success");
+                  });
+                }}
+              >
+                Reset FSRS
+              </Button>
+            ) : null}
+            <Button variant="quiet" onClick={() => setAdvanced((open) => !open)}>
+              {settingsPlaceholder.weightsCount}
+              <Icon name={advanced ? "expand_less" : "expand_more"} size="sm" />
+            </Button>
+          </div>
         </div>
+        {advanced && fsrs ? (
+          <Input
+            label="FSRS weights"
+            value={weights}
+            placeholder="Empty uses the default 17 weights"
+            onChange={(event) => {
+              setWeights(event.target.value);
+              setDirty(true);
+            }}
+          />
+        ) : null}
         {advanced ? (
           <div className="grid grid-cols-1 gap-md md:grid-cols-2">
             <Input
@@ -367,18 +443,39 @@ export function StudyFsrsPanel() {
                   </p>
                 </div>
                 <span className="text-body-sm text-foreground">{row.retention == null ? "—" : pct(row.retention)}</span>
-                {/* BACKEND_GAP(settings-3) */}
-                <span className="text-body-sm text-text-muted">—</span>
+                <span className="text-body-sm text-text-muted">
+                  {fsrs ? (row.interval == null ? "Default" : String(row.interval)) : "—"}
+                </span>
                 <Toggle
                   label="Use custom settings"
                   className="[&>span:last-child]:sr-only"
                   checked={row.custom}
                   onCheckedChange={() => undefined}
                 />
-                {/* BACKEND_GAP(settings-4) */}
-                <Button variant="secondary" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
-                  Edit
-                </Button>
+                <div className="flex items-center gap-xs">
+                  {examOn && row.subject.exam_on ? <Badge label={row.subject.exam_on} tone="review" /> : null}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={!examOn || !row.custom}
+                    title={examOn ? "Clear subject override" : "Coming soon"}
+                    className="disabled:opacity-100"
+                    onClick={() => {
+                      clearLearningOverride(row.subject.id)
+                        .then(() => {
+                          setRows((current) =>
+                            current?.map((item) =>
+                              item.subject.id === row.subject.id ? { ...item, custom: false, retention: resolved?.settings.desired_retention ?? item.retention } : item,
+                            ) ?? null,
+                          );
+                          push("Subject override cleared", "success");
+                        })
+                        .catch(() => push("Could not clear override", "error"));
+                    }}
+                  >
+                    Edit
+                  </Button>
+                </div>
               </div>
             ))}
             {!rows?.length
@@ -408,6 +505,154 @@ export function StudyFsrsPanel() {
               : null}
           </div>
         </div>
+      </Card>
+
+      <Card className="flex flex-col gap-md p-lg" data-testid="tutor-settings">
+        <h3 className="font-heading text-headline-sm text-foreground">Tutor</h3>
+        <SettingRow
+          label="Chunk words"
+          source={resolved?.sources.tutor}
+          helper="Teaching text length. Clamped to 100–150."
+          control={
+            <Slider
+              label="Chunk words"
+              min={100}
+              max={150}
+              step={5}
+              value={draft.tutor.chunk_words}
+              data-testid="tutor-chunk-words"
+              onChange={(event) =>
+                edit({ ...draft, tutor: { ...draft.tutor, chunk_words: Number(event.target.value) } })
+              }
+            />
+          }
+        />
+        <SettingRow
+          label="Check every"
+          source={resolved?.sources.tutor}
+          helper="Outline chunks between checks. Allowed 2 or 3."
+          control={
+            <Slider
+              label="Check every"
+              min={2}
+              max={3}
+              step={1}
+              value={draft.tutor.check_every_n_chunks}
+              data-testid="tutor-check-every"
+              onChange={(event) =>
+                edit({
+                  ...draft,
+                  tutor: { ...draft.tutor, check_every_n_chunks: Number(event.target.value) },
+                })
+              }
+            />
+          }
+        />
+        <SettingRow
+          label="Max reteach"
+          source={resolved?.sources.tutor}
+          helper="Shared count for explain-differently and missed checks, per chunk."
+          control={
+            <Slider
+              label="Max reteach"
+              min={1}
+              max={5}
+              step={1}
+              value={draft.tutor.max_reteach}
+              onChange={(event) =>
+                edit({ ...draft, tutor: { ...draft.tutor, max_reteach: Number(event.target.value) } })
+              }
+            />
+          }
+        />
+        <SettingRow
+          label="Max depth"
+          source={resolved?.sources.tutor}
+          helper="Go deeper stops at this depth."
+          control={
+            <Slider
+              label="Max depth"
+              min={1}
+              max={5}
+              step={1}
+              value={draft.tutor.max_depth}
+              onChange={(event) =>
+                edit({ ...draft, tutor: { ...draft.tutor, max_depth: Number(event.target.value) } })
+              }
+            />
+          }
+        />
+        <SettingRow
+          label="Application threshold"
+          source={resolved?.sources.tutor}
+          helper="Mean of the latest score per checked chunk."
+          control={
+            <Slider
+              label="Application threshold"
+              min={0}
+              max={1}
+              step={0.05}
+              value={draft.tutor.application_question_threshold}
+              onChange={(event) =>
+                edit({
+                  ...draft,
+                  tutor: { ...draft.tutor, application_question_threshold: Number(event.target.value) },
+                })
+              }
+            />
+          }
+        />
+        <SettingRow
+          label="Daily points cap"
+          source={resolved?.sources.tutor}
+          helper="Per topic, per local day. Extra points clip."
+          control={
+            <Slider
+              label="Daily points cap"
+              min={0}
+              max={200}
+              step={5}
+              value={draft.tutor.daily_points_cap}
+              onChange={(event) =>
+                edit({ ...draft, tutor: { ...draft.tutor, daily_points_cap: Number(event.target.value) } })
+              }
+            />
+          }
+        />
+        <SettingRow
+          label="Session credit cap"
+          source={resolved?.sources.tutor}
+          helper="Wallet credits for this tutor session."
+          control={
+            <Slider
+              label="Session credit cap"
+              min={0}
+              max={100}
+              step={1}
+              value={draft.tutor.session_credit_cap}
+              onChange={(event) =>
+                edit({ ...draft, tutor: { ...draft.tutor, session_credit_cap: Number(event.target.value) } })
+              }
+            />
+          }
+        />
+        <SettingRow
+          label="Idle days"
+          source={resolved?.sources.tutor}
+          helper="Local days without activity before the session ends."
+          control={
+            <Slider
+              label="Idle days"
+              min={1}
+              max={30}
+              step={1}
+              value={draft.tutor.idle_days}
+              onChange={(event) =>
+                edit({ ...draft, tutor: { ...draft.tutor, idle_days: Number(event.target.value) } })
+              }
+            />
+          }
+        />
       </Card>
 
       <Card className="flex flex-col items-start justify-between gap-sm p-md sm:flex-row sm:items-center">

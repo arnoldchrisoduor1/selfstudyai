@@ -98,7 +98,6 @@ impl AuthRepository for Store {
             created_at: Set(stamp.clone()),
             updated_at: Set(stamp),
             deleted_at: Set(None),
-            ..Default::default()
         };
         let model = active.insert(&self.db).await.map_err(map_query)?;
         Ok(user_from(model))
@@ -194,7 +193,6 @@ impl AuthRepository for Store {
             created_at: Set(stamp),
             expires_at: Set(expires_at.to_owned()),
             revoked_at: Set(None),
-            ..Default::default()
         };
         let model = active.insert(&self.db).await.map_err(map_query)?;
         Ok(session_from(model))
@@ -270,7 +268,6 @@ impl AuthRepository for Store {
             expires_at: Set(expires_at.to_owned()),
             used_at: Set(None),
             created_at: Set(self.now()),
-            ..Default::default()
         };
         active.insert(&self.db).await.map_err(map_query)?;
         Ok(())
@@ -292,7 +289,7 @@ impl AuthRepository for Store {
         let Some(row) = row else {
             return Ok(None);
         };
-        if row.expires_at < now.to_owned() {
+        if row.expires_at.as_str() < now {
             return Ok(None);
         }
         let mut active: email_token::ActiveModel = row.clone().into();

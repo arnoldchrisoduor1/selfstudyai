@@ -1,4 +1,5 @@
 @import "../../../../packages/ui/tokens.css";
+@import "katex/dist/katex.min.css";
 
 @tailwind base;
 @tailwind components;
@@ -7,6 +8,10 @@
 @layer base {
   body {
     @apply bg-background text-foreground antialiased;
+  }
+
+  .katex {
+    color: inherit;
   }
 }
 

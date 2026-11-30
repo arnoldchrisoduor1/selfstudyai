@@ -10,11 +10,12 @@ use serde::Serialize;
 use storage::{
     AttemptRepository, ChunkRepository, CreditsRepository, LearningSettingsRepository,
     NewAttemptRow, NewUsageEvent, QuestionRepository, QuestionSettingsRepository, Store,
-    StudySessionRepository, TopicRepository, UsageEventRepository, WebSearchProviderRepository,
+    StudySessionRepository, SubjectRepository, TopicRepository, UsageEventRepository,
+    WebSearchProviderRepository,
 };
 use study_core::{
-    Attempt, GroundingMode, NewStudySession, Question, QuestionKind, QuestionPublic,
-    QuestionSettings, SessionScope, StudySession, SETTING_DEDUPE_THRESHOLD,
+    Attempt, GroundingMode, NewStudySession, Question, QuestionFilter, QuestionKind, QuestionPublic,
+    QuestionSettings, SessionItemKind, SessionScope, StudySession, SETTING_DEDUPE_THRESHOLD,
     SETTING_WEB_SEARCH_PROVIDER,
 };
 
@@ -54,6 +55,13 @@ pub async fn create_or_resume_session(
             .await?
             .ok_or(ApiError::NotFound);
     }
+    let mode = input.mode.clone().unwrap_or_else(|| "practice".into());
+    let fsrs = crate::flags::enabled(state, "fsrs_model").await;
+    let cap = if fsrs && mode == "review_due" { 500 } else { 20 };
+    let input = input
+        .normalized_capped(cap)
+        .map_err(ApiError::Invalid)?;
+    crate::phase3::validate_question_ids(state, &input.subject_id, &input.scope.question_ids).await?;
     let settings = state.store.get_question_settings().await?;
     let burst_size = input.burst_size.unwrap_or(settings.default_burst_size);
     let session = state.store.create_session(input, burst_size).await?;
@@ -171,6 +179,7 @@ fn err_to_string(err: &ApiError) -> String {
         ApiError::NotFound => "not_found".into(),
         ApiError::Unauthorized => "unauthorized".into(),
         ApiError::Conflict => "conflict".into(),
+        ApiError::PaymentRequired(m) => (*m).to_owned(),
         ApiError::Storage(e) => e.to_string(),
     }
 }
@@ -190,6 +199,21 @@ async fn generate_and_attach(
     if !already.is_empty() {
         return Ok((already, None));
     }
+    if let Some(mut ids) = crate::phase3::burst_question_ids(state, &session.scope, &session.subject_id).await? {
+        ids.truncate(session.burst_size.max(1) as usize);
+        if ids.is_empty() {
+            return Ok((Vec::new(), None));
+        }
+        let links = state
+            .store
+            .add_session_questions(&session.id, &ids, burst_index, Some(SessionItemKind::New.as_str()))
+            .await?;
+        return Ok((links, None));
+    }
+
+    // Do not short-circuit to the existing question bank here. "Generate and start"
+    // must call the model for novel stems; bank reuse made every session repeat the
+    // first N active questions once quiz_sessions was on.
 
     let settings = state.store.get_question_settings().await?;
     let grounding = GroundingMode::parse(&session.grounding_mode)
@@ -198,26 +222,80 @@ async fn generate_and_attach(
         .map_err(|_| ApiError::Invalid("invalid session scope"))?;
 
     let (provider, provider_label, chat_model, cloud_reservation) =
-        load_generation_provider(state, cloud_user, session.burst_size).await?;
+        if crate::flags::enabled(state, "inference_mode").await {
+            crate::phase4::resolve_mode_provider(state, cloud_user).await?
+        } else {
+            load_generation_provider(state, cloud_user, session.burst_size).await?
+        };
 
     let web = load_web_search(&state.store).await?;
 
     let chunks = load_chunk_contexts(&state.store, &session.subject_id, &scope).await?;
-    let topic_query = chunks
-        .first()
-        .map(|c| format!("topic {}", c.topic_id))
-        .or_else(|| scope.topic_ids.first().cloned());
-
-    let topic_id_for_stems = scope.topic_ids.first().cloned().or_else(|| {
-        chunks.first().map(|c| c.topic_id.clone())
-    });
-    let existing_stems = if let Some(topic_id) = topic_id_for_stems {
-        state.store.list_stems_for_topic(&topic_id).await?
+    // Subject name drives online expert mode (and optional web orientation).
+    let subject_name = state
+        .store
+        .get_subject(&session.subject_id)
+        .await?
+        .map(|s| s.name)
+        .unwrap_or_default();
+    let topic_query = if !subject_name.trim().is_empty() {
+        Some(subject_name.trim().to_owned())
     } else {
-        Vec::new()
+        scope.topic_ids.first().cloned()
+    };
+
+    // Prefer subject-wide stems so online follow-ups / trivia see prior asks.
+    let existing_stems = {
+        let topic_id_for_stems = scope
+            .topic_ids
+            .first()
+            .cloned()
+            .or_else(|| chunks.first().map(|c| c.topic_id.clone()));
+        if grounding == GroundingMode::Online || topic_id_for_stems.is_none() {
+            state
+                .store
+                .list_questions(QuestionFilter {
+                    subject_id: Some(session.subject_id.clone()),
+                    source_id: None,
+                    topic_id: None,
+                    kind: None,
+                    cognitive_level: None,
+                    gold: None,
+                    gold_status: None,
+                    grounding: None,
+                    status: Some("active".into()),
+                })
+                .await?
+                .into_iter()
+                .take(40)
+                .map(|q| (q.id, q.stem))
+                .collect()
+        } else if let Some(topic_id) = topic_id_for_stems {
+            state.store.list_stems_for_topic(&topic_id).await?
+        } else {
+            Vec::new()
+        }
     };
 
     let dedupe = dedupe_threshold(&state.store).await?;
+    let kinds = crate::phase4::scope_kinds(&session.scope);
+    let mix = if let Some(pct) = session
+        .scope
+        .get("application_pct")
+        .and_then(|value| value.as_u64())
+    {
+        let apply = pct.min(50) as u8;
+        let rest = 100u8.saturating_sub(apply);
+        let half = rest / 2;
+        study_core::CognitiveMix {
+            recall: half,
+            understand: rest - half,
+            apply,
+            analyze: 0,
+        }
+    } else {
+        settings.cognitive_mix
+    };
     let burst_result = generate_burst(
         provider,
         web,
@@ -225,13 +303,15 @@ async fn generate_and_attach(
             subject_id: session.subject_id.clone(),
             grounding,
             burst_size: session.burst_size.max(1) as usize,
-            mix: settings.cognitive_mix,
+            mix,
             chunks,
             topic_query,
             existing_stems,
             dedupe_threshold: dedupe,
             provider_label: provider_label.clone(),
             propose_gold_for_core: true,
+            include_mcq: kinds.mcq,
+            include_written: kinds.written,
         },
     )
     .await;
@@ -334,7 +414,7 @@ async fn load_chunk_contexts(
     Ok(out)
 }
 
-async fn load_generation_provider(
+pub(crate) async fn load_generation_provider(
     state: &AppState,
     cloud_user: Option<&AuthUser>,
     burst_size: i32,
@@ -410,6 +490,7 @@ pub async fn submit_answer(
     answer_text: Option<String>,
     selected_option: Option<String>,
     time_taken_ms: Option<i64>,
+    rating: Option<String>,
 ) -> Result<AnswerResponse, ApiError> {
     let session = state
         .store
@@ -495,11 +576,27 @@ pub async fn submit_answer(
         })
         .await?;
 
+    crate::outbox::emit(
+        state,
+        study_core::EVENT_QUESTION_ANSWERED,
+        serde_json::json!({
+            "question_id": question_id,
+            "attempt_id": attempt.id,
+            "subject_id": session.subject_id,
+        }),
+    )
+    .await;
+
     let resolved = state
         .store
         .get_resolved(Some(&session.subject_id))
         .await?;
-    record_learning_outcome(state, &attempt, &question, &resolved, false, true).await?;
+    let explicit = if let Some(raw) = rating {
+        Some(study_core::ReviewRating::parse(&raw).map_err(ApiError::Invalid)?)
+    } else {
+        None
+    };
+    record_learning_outcome(state, &attempt, &question, &resolved, false, true, explicit, false, None).await?;
 
     let low_confidence = grade.confidence.map(|c| c < 0.55).unwrap_or(false);
     Ok(AnswerResponse {

@@ -14,19 +14,27 @@ import { useToast } from "@self-study/ui/useToast";
 
 import {
   createSession,
+  downloadDeck,
   getDashboard,
+  getDueForecast,
   getDueQueue,
+  getDueQueueLoad,
   getLearningSettings,
   getQuestionSettings,
+  getRetention,
+  listFlags,
   listOpenSessions,
   listQuestions,
   listSources,
   listSubjects,
   listTopics,
   type DueQueueItem,
+  type DueQueueLoad,
   type Question,
+  type RetentionReport,
   type Source,
   type StudySession,
+  type StreakInfo,
   type Subject,
   type Topic,
 } from "@/lib/api-client";
@@ -91,6 +99,8 @@ export function StudyHomeSection() {
   const [openSessions, setOpenSessions] = useState<StudySession[]>([]);
   const [cards, setCards] = useState<DueCard[]>([]);
   const [streak, setStreak] = useState<number | null>(null);
+  const [streakMeta, setStreakMeta] = useState<StreakInfo | null>(null);
+  const [streakMilestonesOn, setStreakMilestonesOn] = useState(false);
   const [retentionTarget, setRetentionTarget] = useState<number | null>(null);
   const [subjectId, setSubjectId] = useState("");
   const [sourceId, setSourceId] = useState("");
@@ -102,6 +112,12 @@ export function StudyHomeSection() {
   const [scopeOpen, setScopeOpen] = useState(false);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [starting, setStarting] = useState(false);
+  const [fullSession, setFullSession] = useState(false);
+  const [forecastCounts, setForecastCounts] = useState<number[] | null>(null);
+  const [load, setLoad] = useState<DueQueueLoad | null>(null);
+  const [ratingsOn, setRatingsOn] = useState(false);
+  const [deckOn, setDeckOn] = useState(false);
+  const [retentionReport, setRetentionReport] = useState<RetentionReport | null>(null);
 
   useEffect(() => {
     Promise.allSettled([
@@ -112,6 +128,7 @@ export function StudyHomeSection() {
       getDueQueue(),
       listQuestions({}),
     ]).then(([subjectRows, settings, learning, dashboard, due, questions]) => {
+      if (learning.status === "fulfilled") setFullSession("fsrs_weights" in learning.value.settings);
       if (subjectRows.status === "rejected") {
         setStatus("error");
         return;
@@ -127,12 +144,26 @@ export function StudyHomeSection() {
       }
       if (dashboard.status === "fulfilled") {
         setStreak(dashboard.value.streak.current);
+        setStreakMeta(dashboard.value.streak);
       }
       const dueItems = due.status === "fulfilled" ? due.value : [];
       const questionRows = questions.status === "fulfilled" ? questions.value : [];
       setCards(joinDue(dueItems, questionRows));
       setStatus("ready");
     });
+    listFlags()
+      .then((body) => {
+        setRatingsOn(body.flags.flashcard_ratings === true);
+        setDeckOn(body.flags.deck_export === true);
+        setStreakMilestonesOn(body.flags.streak_milestones === true);
+        if (body.flags.retention_series === true) {
+          getRetention().then(setRetentionReport).catch(() => setRetentionReport(null));
+        }
+      })
+      .catch(() => {
+        setRatingsOn(false);
+        setDeckOn(false);
+      });
   }, []);
 
   useEffect(() => {
@@ -163,9 +194,31 @@ export function StudyHomeSection() {
       .catch(() => push("Could not load topics", "error"));
   }, [sourceId, push]);
 
+  useEffect(() => {
+    let cancelled = false;
+    getDueQueueLoad()
+      .then((body) => {
+        if (!cancelled && !Array.isArray(body)) setLoad(body);
+      })
+      .catch(() => {
+        if (!cancelled) setLoad(null);
+      });
+    getDueForecast(7)
+      .then((row) => {
+        if (!cancelled) setForecastCounts(row.days.map((day) => day.count));
+      })
+      .catch(() => {
+        if (!cancelled) setForecastCounts(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const forecast = useMemo(() => {
+    const counts = forecastCounts ?? sample.forecast;
     const start = new Date();
-    return sample.forecast.map((count, index) => {
+    return counts.map((count, index) => {
       const date = new Date(start);
       date.setDate(start.getDate() + index);
       return {
@@ -174,9 +227,9 @@ export function StudyHomeSection() {
         label: date.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
       };
     });
-  }, [sample.forecast]);
+  }, [forecastCounts, sample.forecast]);
 
-  const forecastMax = Math.max(...sample.forecast, 1);
+  const forecastMax = Math.max(...(forecastCounts ?? sample.forecast), 1);
 
   const bySubject = useMemo(() => {
     const map = new Map<string, DueCard[]>();
@@ -215,20 +268,34 @@ export function StudyHomeSection() {
   const weakRows = usingSampleWeak ? sample.weak : liveWeak;
   const visibleWeak = showAllWeak || usingSampleWeak ? weakRows : weakRows.slice(0, 3);
 
-  async function start(overrides?: { subjectId?: string; mode?: string; topicId?: string }) {
+  async function start(overrides?: {
+    subjectId?: string;
+    mode?: string;
+    topicId?: string;
+    questionId?: string;
+    burst?: number;
+  }) {
     const sid = overrides?.subjectId ?? subjectId;
     if (!sid) return;
     setStarting(true);
     try {
       const scoped = !overrides;
+      const singleCard = Boolean(ratingsOn && overrides?.questionId);
       const session = await createSession({
         subject_id: sid,
         scope: {
           source_ids: scoped && sourceId ? [sourceId] : [],
-          topic_ids: overrides?.topicId ? [overrides.topicId] : scoped && topicId ? [topicId] : [],
+          topic_ids: singleCard
+            ? []
+            : overrides?.topicId
+              ? [overrides.topicId]
+              : scoped && topicId
+                ? [topicId]
+                : [],
+          question_ids: singleCard && overrides?.questionId ? [overrides.questionId] : undefined,
         },
         grounding_mode: grounding,
-        burst_size: Number(burstSize) || 4,
+        burst_size: overrides?.burst ?? (Number(burstSize) || 4),
         mode: overrides?.mode ?? studyMode,
       });
       setActiveSessionId(session.id);
@@ -256,9 +323,12 @@ export function StudyHomeSection() {
   const targetLabel =
     retentionTarget == null ? "90.0%" : `${(retentionTarget * 100).toFixed(1)}%`;
   const streakDays = streak ?? 12;
-  const stabilityLabel =
-    deckStability == null ? sample.stability : `${deckStability.toFixed(1)} Days`;
-  const sessionMinutes = minutesFor(cards.length);
+  const stabilityLabel = load
+    ? `${load.mean_stability_days.toFixed(1)} Days`
+    : deckStability == null
+      ? sample.stability
+      : `${deckStability.toFixed(1)} Days`;
+  const sessionMinutes = load ? load.estimated_review_minutes : minutesFor(cards.length);
 
   return (
     <section className="flex w-full min-w-0 flex-col gap-lg pb-xl" data-testid="study-home">
@@ -282,8 +352,15 @@ export function StudyHomeSection() {
             <Icon name="tune" size="sm" />
             Configure FSRS weights
           </Button>
-          {/* BACKEND_GAP(reviews-5) */}
-          <Button variant="secondary" disabled title="Coming soon" className="disabled:opacity-100">
+          <Button
+            variant="secondary"
+            disabled={!deckOn}
+            title={deckOn ? "Download deck.json" : "Coming soon"}
+            className="disabled:opacity-100"
+            onClick={() => {
+              downloadDeck(subjectId || undefined).catch(() => push("Could not export deck", "error"));
+            }}
+          >
             <Icon name="file_download" size="sm" />
             Export deck
           </Button>
@@ -314,7 +391,6 @@ export function StudyHomeSection() {
                 <span className="h-2 w-2 rounded-full bg-secondary" />
                 {reviewCount} Review
               </span>
-              {/* BACKEND_GAP(reviews-4) */}
               <span className="inline-flex items-center gap-xs rounded-md bg-muted px-sm py-xs text-label-md text-text-muted">
                 <Icon name="timer" size="sm" />
                 ~{sessionMinutes} min estimated
@@ -414,8 +490,19 @@ export function StudyHomeSection() {
                 >
                   Burst of 4
                 </Button>
-                {/* BACKEND_GAP(reviews-6) */}
-                <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  disabled={!fullSession}
+                  title={fullSession ? undefined : "Coming soon"}
+                  className="disabled:opacity-100"
+                  onClick={() =>
+                    void start({
+                      mode: "review_due",
+                      burst: Math.min(500, Math.max(cards.length, 1)),
+                    })
+                  }
+                >
                   Full session (~{sessionMinutes} min)
                 </Button>
               </div>
@@ -465,7 +552,6 @@ export function StudyHomeSection() {
             </p>
           </div>
         </Card>
-        {/* BACKEND_GAP(reviews-1) */}
         <Card className="flex flex-col justify-between rounded-card border-0 p-md shadow-sm">
           <div className="mb-sm flex items-center justify-between text-text-muted">
             <span className="text-label-md">Retention Rate</span>
@@ -475,8 +561,14 @@ export function StudyHomeSection() {
           </div>
           <div>
             <div className="flex items-baseline gap-xs">
-              <span className="font-heading text-headline-lg text-foreground">{sample.retention}</span>
-              <span className="text-label-md text-secondary">{sample.retentionDelta}</span>
+              <span className="font-heading text-headline-lg text-foreground">
+                {retentionReport ? `${Math.round(retentionReport.retention * 100)}%` : sample.retention}
+              </span>
+              <span className="text-label-md text-secondary">
+                {retentionReport
+                  ? `${retentionReport.retention_delta >= 0 ? "+" : ""}${Math.round(retentionReport.retention_delta * 100)} pts`
+                  : sample.retentionDelta}
+              </span>
             </div>
             <p className="mt-xs text-body-sm text-text-muted">{sample.retentionDetail}</p>
           </div>
@@ -493,13 +585,14 @@ export function StudyHomeSection() {
               <span className="font-heading text-headline-lg text-foreground">{streakDays} Days</span>
               <span className="text-label-md font-semibold text-status-review">Active habit</span>
             </div>
-            {/* BACKEND_GAP(reviews-7) */}
             <p className="mt-xs text-body-sm text-text-muted">
-              {streakDays}-day streak · {sample.milestone}
+              {streakDays}-day streak ·{" "}
+              {streakMilestonesOn && streakMeta?.next_label
+                ? `Next milestone at ${streakMeta.next_label}`
+                : sample.milestone}
             </p>
           </div>
         </Card>
-        {/* BACKEND_GAP(reviews-2) */}
         <Card className="flex flex-col justify-between rounded-card border-0 p-md shadow-sm">
           <div className="mb-sm flex items-center justify-between text-text-muted">
             <span className="text-label-md">FSRS Average Stability</span>
@@ -543,7 +636,6 @@ export function StudyHomeSection() {
                           : "Clear · 0 cards"
                       }
                     />
-                    {/* BACKEND_GAP(reviews-4) */}
                     <span className="text-body-sm text-text-muted">~{minutesFor(rows.length)} min</span>
                   </div>
                   <h4 className="font-heading text-headline-sm font-semibold text-foreground">{subject.name}</h4>
@@ -574,7 +666,6 @@ export function StudyHomeSection() {
         </div>
       </div>
 
-      {/* BACKEND_GAP(reviews-3) */}
       <Card className="rounded-card border-0 p-lg shadow-sm">
         <div className="mb-lg flex flex-col justify-between gap-sm sm:flex-row sm:items-center">
           <div>
@@ -583,7 +674,10 @@ export function StudyHomeSection() {
             </h3>
             <p className="text-body-sm text-text-muted">Projected review load based on memory decay modeling.</p>
           </div>
-          <Badge label={`Total forecasted: ${sample.forecastTotal} cards`} tone="neutral" />
+          <Badge
+            label={`Total forecasted: ${forecastCounts ? forecastCounts.reduce((sum, count) => sum + count, 0) : sample.forecastTotal} cards`}
+            tone="neutral"
+          />
         </div>
         <div className="grid grid-cols-7 items-end gap-xs sm:gap-md">
           {forecast.map((day, index) => {
@@ -692,7 +786,6 @@ export function StudyHomeSection() {
                       </span>
                     </div>
                   </div>
-                  {/* BACKEND_GAP(reviews-8) */}
                   <Button
                     variant="secondary"
                     size="sm"
@@ -704,7 +797,8 @@ export function StudyHomeSection() {
                       void start({
                         subjectId: live.subjectId,
                         mode: "practice",
-                        topicId: live.topicId ?? undefined,
+                        topicId: ratingsOn ? undefined : live.topicId ?? undefined,
+                        questionId: live.questionId,
                       });
                     }}
                   >

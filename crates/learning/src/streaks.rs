@@ -54,7 +54,7 @@ fn current_run(days: &[NaiveDate], today: NaiveDate) -> u32 {
     for day in days.iter().rev() {
         if *day == cursor {
             run += 1;
-            cursor = cursor - Duration::days(1);
+            cursor -= Duration::days(1);
         } else if *day < cursor {
             break;
         }
@@ -62,37 +62,19 @@ fn current_run(days: &[NaiveDate], today: NaiveDate) -> u32 {
     run
 }
 
-/// Convert UTC instant to calendar date in an IANA-ish offset timezone string.
-/// Supports `UTC`, `Z`, and fixed offsets like `+03:00` / `-05:00`.
-/// Named zones without offset fall back to UTC (document in LEARNING_ENGINE.md).
+/// Convert UTC instant to calendar date via [`study_core::tz::resolve`].
 pub fn local_date(now: DateTime<Utc>, timezone: &str) -> NaiveDate {
-    let offset_secs = parse_fixed_offset_secs(timezone).unwrap_or(0);
-    (now + Duration::seconds(offset_secs)).date_naive()
+    study_core::tz::resolve(timezone).zone.local_date(now)
 }
 
-pub fn parse_fixed_offset_secs(timezone: &str) -> Option<i64> {
-    let tz = timezone.trim();
-    if tz.eq_ignore_ascii_case("utc") || tz == "Z" {
-        return Some(0);
-    }
-    // Etc/GMT±N is inverted; skip and treat as UTC.
-    if !tz.starts_with('+') && !tz.starts_with('-') {
-        // Try trailing offset: "Europe/X" unsupported → UTC
-        return None;
-    }
-    let sign = if tz.starts_with('-') { -1i64 } else { 1i64 };
-    let body = &tz[1..];
-    let parts: Vec<&str> = body.split(':').collect();
-    if parts.is_empty() {
-        return None;
-    }
-    let hours: i64 = parts[0].parse().ok()?;
-    let mins: i64 = if parts.len() > 1 {
-        parts[1].parse().ok()?
-    } else {
-        0
-    };
-    Some(sign * (hours * 3600 + mins * 60))
+/// Next local midnight after `now` (DST-aware for IANA zones).
+pub fn next_local_midnight(now: DateTime<Utc>, timezone: &str) -> DateTime<Utc> {
+    study_core::tz::resolve(timezone).zone.next_local_midnight(now)
+}
+
+/// Start of `date` in `timezone`, as UTC.
+pub fn day_start_utc(date: NaiveDate, timezone: &str) -> DateTime<Utc> {
+    study_core::tz::resolve(timezone).zone.day_start_utc(date)
 }
 
 #[cfg(test)]
@@ -158,5 +140,39 @@ mod tests {
         let plus3 = local_date(clock.now_utc(), "+03:00");
         assert_eq!(utc_date, NaiveDate::from_ymd_opt(2026, 6, 5).unwrap());
         assert_eq!(plus3, NaiveDate::from_ymd_opt(2026, 6, 6).unwrap());
+    }
+
+    #[test]
+    fn nairobi_iana_streak_date_rollover() {
+        // Africa/Nairobi UTC+3: 21:00Z == local midnight. Streak day key flips then.
+        let before = FakeClock::new(
+            DateTime::parse_from_rfc3339("2026-06-05T20:59:59Z")
+                .unwrap()
+                .with_timezone(&Utc),
+        );
+        let after = FakeClock::new(
+            DateTime::parse_from_rfc3339("2026-06-05T21:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+        );
+        let today_before = local_date(before.now_utc(), "Africa/Nairobi");
+        let today_after = local_date(after.now_utc(), "Africa/Nairobi");
+        assert_eq!(today_before, NaiveDate::from_ymd_opt(2026, 6, 5).unwrap());
+        assert_eq!(today_after, NaiveDate::from_ymd_opt(2026, 6, 6).unwrap());
+
+        // Goal met on 2026-06-05: still alive after local midnight (yesterday counts).
+        let activities = vec![act("2026-06-05", true)];
+        assert_eq!(compute_streak(&activities, today_before).current, 1);
+        assert_eq!(compute_streak(&activities, today_after).current, 1);
+
+        // Miss the new local day → next midnight resets current.
+        let next = FakeClock::new(
+            DateTime::parse_from_rfc3339("2026-06-06T21:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+        );
+        let two_days_later = local_date(next.now_utc(), "Africa/Nairobi");
+        assert_eq!(two_days_later, NaiveDate::from_ymd_opt(2026, 6, 7).unwrap());
+        assert_eq!(compute_streak(&activities, two_days_later).current, 0);
     }
 }

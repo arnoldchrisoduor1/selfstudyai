@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@self-study/ui/Button";
 import { DataTable } from "@self-study/ui/DataTable";
@@ -21,13 +21,21 @@ import {
   verifyEmail,
 } from "@/lib/api-client";
 import { getLastSyncAt } from "@/lib/device-id";
+import { listFlags } from "@/lib/api-client";
 import { useAuth } from "@/hooks/useAuth";
 import { useSync } from "@/hooks/useSync";
 
 export function AccountSyncPanel() {
   const { push } = useToast();
   const { me, signedIn, status, reload } = useAuth();
-  const { displayState, message, syncNow } = useSync(signedIn);
+  const { displayState, message, syncNow, lastSyncAt } = useSync(signedIn);
+  const [syncStatusOn, setSyncStatusOn] = useState(false);
+
+  useEffect(() => {
+    listFlags()
+      .then((body) => setSyncStatusOn(body.flags.sync_status === true))
+      .catch(() => setSyncStatusOn(false));
+  }, []);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -39,7 +47,8 @@ export function AccountSyncPanel() {
   const [linkOpen, setLinkOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
-  const lastSync = getLastSyncAt();
+  const deviceLastSync = getLastSyncAt();
+  const lastSyncDisplay = syncStatusOn ? (lastSyncAt ?? "Not synced yet") : (deviceLastSync ?? "Not synced on this device");
 
   async function run(action: () => Promise<void>, success: string, failure: string) {
     setBusy(true);
@@ -218,8 +227,8 @@ export function AccountSyncPanel() {
           {message ? <p className="text-sm text-muted-foreground">{message}</p> : null}
           <SettingRow
             label="Last sync"
-            helper={lastSync ?? me?.user.updated_at}
-            control={<p className="text-base text-foreground">{lastSync ?? "Not synced on this device"}</p>}
+            helper={syncStatusOn ? undefined : (deviceLastSync ?? me?.user.updated_at)}
+            control={<p className="text-base text-foreground">{lastSyncDisplay}</p>}
           />
           <div className="flex flex-wrap gap-sm">
             <Button

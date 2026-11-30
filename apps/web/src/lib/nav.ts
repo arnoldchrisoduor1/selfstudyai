@@ -11,6 +11,7 @@ export const navItems: NavItem[] = [
   { href: `${basePath}/sources/`, label: "Library" },
   { href: `${basePath}/quizzes/`, label: "Quizzes" },
   { href: `${basePath}/study/`, label: "Reviews" },
+  { href: `${basePath}/tutor/`, label: "Tutor" },
   { href: `${basePath}/tests/`, label: "Final Tests" },
   { href: `${basePath}/analytics/`, label: "Analytics" },
   { href: `${basePath}/settings/`, label: "Settings" },

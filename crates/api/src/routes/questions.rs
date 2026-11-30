@@ -5,6 +5,7 @@ use serde::Deserialize;
 use study_core::{Question, QuestionFilter, UpdateQuestion};
 
 use crate::error::ApiError;
+use crate::flags;
 use crate::state::AppState;
 use crate::tenant_scope::with_data_tenant;
 use storage::QuestionRepository;
@@ -162,12 +163,17 @@ pub async fn gold_review(
     Path(id): Path<String>,
     Json(body): Json<GoldDecision>,
 ) -> Result<Json<Question>, ApiError> {
+    let existing = state
+        .store
+        .get_question(&id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     let (is_gold, gold_status) = if body.confirm {
         (true, "confirmed")
     } else {
         (false, "rejected")
     };
-    state
+    let updated = state
         .store
         .update_question(
             &id,
@@ -184,8 +190,11 @@ pub async fn gold_review(
             },
         )
         .await?
-        .map(Json)
-        .ok_or(ApiError::NotFound)
+        .ok_or(ApiError::NotFound)?;
+    if flags::enabled(&state, "gold_stats").await {
+        state.store.note_gold_at(&id, existing.is_gold, is_gold).await?;
+    }
+    Ok(Json(updated))
 }
 
 #[derive(Debug, Deserialize)]
@@ -198,8 +207,14 @@ pub async fn gold_toggle(
     Path(id): Path<String>,
     Json(body): Json<GoldToggle>,
 ) -> Result<Json<Question>, ApiError> {
+    let existing = state
+        .store
+        .get_question(&id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let flipped = existing.is_gold != body.is_gold;
     let gold_status = if body.is_gold { "confirmed" } else { "none" };
-    state
+    let updated = state
         .store
         .update_question(
             &id,
@@ -216,6 +231,24 @@ pub async fn gold_toggle(
             },
         )
         .await?
-        .map(Json)
-        .ok_or(ApiError::NotFound)
+        .ok_or(ApiError::NotFound)?;
+    if flipped {
+        crate::outbox::emit(
+            &state,
+            study_core::EVENT_QUESTION_GOLD_CHANGED,
+            serde_json::json!({
+                "question_id": updated.id,
+                "subject_id": updated.subject_id,
+                "is_gold": updated.is_gold,
+            }),
+        )
+        .await;
+    }
+    if flags::enabled(&state, "gold_stats").await {
+        state
+            .store
+            .note_gold_at(&id, existing.is_gold, body.is_gold)
+            .await?;
+    }
+    Ok(Json(updated))
 }

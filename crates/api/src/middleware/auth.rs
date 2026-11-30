@@ -17,6 +17,7 @@ pub struct AuthUser {
     pub session_id: String,
 }
 
+#[allow(dead_code)]
 pub async fn optional_auth(
     State(state): State<AppState>,
     mut req: Request,
@@ -31,6 +32,7 @@ pub async fn optional_auth(
     next.run(req).await
 }
 
+#[allow(dead_code)]
 pub async fn require_auth(req: Request, next: Next) -> Result<Response, StatusCode> {
     if req.extensions().get::<AuthUser>().is_none() {
         return Err(StatusCode::UNAUTHORIZED);
@@ -38,6 +40,7 @@ pub async fn require_auth(req: Request, next: Next) -> Result<Response, StatusCo
     Ok(next.run(req).await)
 }
 
+#[allow(dead_code)]
 async fn resolve_user(state: &AppState, req: &Request) -> Option<(String, String)> {
     if let Some(cookie) = req
         .headers()
@@ -62,6 +65,7 @@ async fn resolve_user(state: &AppState, req: &Request) -> Option<(String, String
     None
 }
 
+#[allow(dead_code)]
 async fn validate_token(state: &AppState, token: &str, kind: &str) -> Option<(String, String)> {
     let hashed = token_hash(token);
     let session = state

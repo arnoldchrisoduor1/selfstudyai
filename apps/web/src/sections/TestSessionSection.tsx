@@ -17,6 +17,7 @@ import {
   answerTest,
   expireTest,
   getTest,
+  listFlags,
   postIntegrityEvent,
   startTest,
   submitTest,
@@ -45,6 +46,7 @@ export function TestSessionSection({ testId }: TestSessionSectionProps) {
   const [answered, setAnswered] = useState<Set<string>>(new Set());
   const [focusLost, setFocusLost] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [transcriptOn, setTranscriptOn] = useState(false);
 
   const load = useCallback(() => {
     setStatus("loading");
@@ -63,6 +65,12 @@ export function TestSessionSection({ testId }: TestSessionSectionProps) {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    listFlags()
+      .then((body) => setTranscriptOn(body.flags.exam_transcript === true))
+      .catch(() => setTranscriptOn(false));
+  }, []);
 
   const config = useMemo(
     () => (detail ? parseConfig(detail.test.config as Record<string, unknown>) : null),
@@ -173,6 +181,13 @@ export function TestSessionSection({ testId }: TestSessionSectionProps) {
             grounding={current.grounding}
             data-testid="test-question-card"
           />
+          {transcriptOn && current.criteria?.length ? (
+            <ul className="flex flex-col gap-xs text-body-sm text-text-muted" data-testid="test-rubric-checklist">
+              {current.criteria.map((name) => (
+                <li key={name}>{name}</li>
+              ))}
+            </ul>
+          ) : null}
           {current.options?.length ? (
             <OptionList
               options={current.options}

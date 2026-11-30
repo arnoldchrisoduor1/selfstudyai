@@ -25,6 +25,19 @@ pub trait Scheduler: Send + Sync {
         now: DateTime<Utc>,
         desired_retention: f64,
     ) -> Result<ScheduleOutcome, ScheduleError>;
+
+    fn schedule_model(
+        &self,
+        previous: Option<&CardState>,
+        rating: ReviewRating,
+        now: DateTime<Utc>,
+        desired_retention: f64,
+        weights: Option<&[f64; 17]>,
+        maximum_interval_days: Option<u32>,
+    ) -> Result<ScheduleOutcome, ScheduleError> {
+        let _ = (weights, maximum_interval_days);
+        self.schedule(previous, rating, now, desired_retention)
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -37,10 +50,24 @@ pub enum ScheduleError {
 pub struct FsrsScheduler;
 
 impl FsrsScheduler {
-    fn parameters(desired_retention: f64) -> Parameters {
-        let mut params = Parameters::default();
-        params.request_retention = desired_retention.clamp(0.7, 0.99);
-        params.enable_fuzz = false;
+    pub fn parameters(
+        desired_retention: f64,
+        weights: Option<&[f64; 17]>,
+        maximum_interval_days: Option<u32>,
+    ) -> Parameters {
+        let mut params = Parameters {
+            request_retention: desired_retention.clamp(0.7, 0.99),
+            enable_fuzz: false,
+            ..Default::default()
+        };
+        if let Some(days) = maximum_interval_days {
+            params.maximum_interval = i32::try_from(days).unwrap_or(params.maximum_interval).max(1);
+        }
+        if let Some(weights) = weights {
+            for (index, value) in weights.iter().enumerate() {
+                params.w[index] = *value;
+            }
+        }
         params
     }
 
@@ -121,7 +148,23 @@ impl Scheduler for FsrsScheduler {
         now: DateTime<Utc>,
         desired_retention: f64,
     ) -> Result<ScheduleOutcome, ScheduleError> {
-        let fsrs = FSRS::new(Self::parameters(desired_retention));
+        self.schedule_model(previous, rating, now, desired_retention, None, None)
+    }
+
+    fn schedule_model(
+        &self,
+        previous: Option<&CardState>,
+        rating: ReviewRating,
+        now: DateTime<Utc>,
+        desired_retention: f64,
+        weights: Option<&[f64; 17]>,
+        maximum_interval_days: Option<u32>,
+    ) -> Result<ScheduleOutcome, ScheduleError> {
+        let fsrs = FSRS::new(Self::parameters(
+            desired_retention,
+            weights,
+            maximum_interval_days,
+        ));
         let card = Self::card_from_state(previous, now)?;
         let elapsed_days = if previous.and_then(|p| p.last_review.as_ref()).is_some() {
             now.signed_duration_since(card.last_review)
@@ -216,6 +259,22 @@ mod tests {
         DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
             .unwrap()
             .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn parameters_copy_seventeen_weights_and_interval() {
+        let mut weights = [0.0; 17];
+        weights[0] = 1.25;
+        let params = FsrsScheduler::parameters(0.9, Some(&weights), Some(180));
+        assert_eq!(params.w[0], 1.25);
+        assert_eq!(params.w[16], 0.0);
+        assert_eq!(params.w[17], Parameters::default().w[17]);
+        assert_eq!(params.w[18], Parameters::default().w[18]);
+        assert_eq!(params.maximum_interval, 180);
+        assert!(!params.enable_fuzz);
+        let defaults = FsrsScheduler::parameters(0.9, None, None);
+        assert_eq!(defaults.w, Parameters::default().w);
+        assert_eq!(defaults.maximum_interval, Parameters::default().maximum_interval);
     }
 
     #[test]

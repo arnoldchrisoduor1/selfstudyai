@@ -11,9 +11,24 @@ pub struct PipelineResult {
 }
 
 pub fn run_pipeline(bytes: &[u8], file_name: &str) -> Result<PipelineResult, IngestError> {
-    let parser = parser_for(file_name).ok_or_else(|| {
-        IngestError::UnsupportedFormat(file_name.to_string())
-    })?;
+    run_pipeline_inner(bytes, file_name, false)
+}
+
+pub fn run_pipeline_stages(bytes: &[u8], file_name: &str) -> Result<PipelineResult, IngestError> {
+    run_pipeline_inner(bytes, file_name, true)
+}
+
+fn run_pipeline_inner(
+    bytes: &[u8],
+    file_name: &str,
+    stages: bool,
+) -> Result<PipelineResult, IngestError> {
+    let parser = if stages {
+        crate::parser::parser_for_stages(file_name)
+    } else {
+        parser_for(file_name)
+    }
+    .ok_or_else(|| IngestError::UnsupportedFormat(file_name.to_string()))?;
     let doc = parser.parse(bytes, file_name)?;
     let chunks = chunk_document(&doc, 500, 50);
     let topics = doc

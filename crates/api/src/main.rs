@@ -54,6 +54,13 @@ async fn main() -> anyhow::Result<()> {
                 std::process::exit(1);
             }
         }
+        match api::seed::ensure_tutor_topics(&store).await {
+            Ok(created) => println!("tutor_topics_created={created}"),
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        }
     }
 
     let state = AppState::with_scheduler(

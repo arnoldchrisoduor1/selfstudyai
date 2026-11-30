@@ -19,14 +19,24 @@ import { useToast } from "@self-study/ui/useToast";
 import {
   createSession,
   getDueQueue,
+  getRetention,
+  getSessionRecommendation,
+  getUpcomingTest,
+  listFinishedSessions,
+  listFlags,
   listOpenSessions,
   listQuestions,
   listSources,
   listSubjects,
   listTopics,
+  retakeSession,
+  type FinishedQuizRow,
+  type RetentionReport,
+  type SessionRecommendation,
   type Source,
   type StudySession,
   type Subject,
+  type UpcomingTest,
 } from "@/lib/api-client";
 import { setActiveSessionId } from "@/lib/active-session";
 import { basePath } from "@/lib/nav";
@@ -39,6 +49,31 @@ const mixClass = "[&>span]:sr-only [&_button]:min-h-11 [&_button]:px-sm [&_butto
 function minutesFor(count: number): number {
   if (count <= 0) return 0;
   return Math.max(1, Math.round(count * 1.2));
+}
+
+function formatQuizScore(score: number | null): { label: string; tone: "strong" | "stable" | "review" | "weak" } {
+  const pct = Math.round((score ?? 0) * 100);
+  if (pct >= 90) return { label: `${pct}% Excellent`, tone: "strong" };
+  if (pct >= 80) return { label: `${pct}% Good`, tone: "stable" };
+  if (pct >= 70) return { label: `${pct}% Needs Review`, tone: "review" };
+  return { label: `${pct}% Needs Attention`, tone: "weak" };
+}
+
+function formatDuration(seconds: number | null): string {
+  if (seconds == null) return "—";
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins}m ${secs}s`;
+}
+
+function formatWhen(value: string | null): string {
+  if (!value) return "—";
+  return new Date(value).toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 export function QuizzesSection() {
@@ -59,6 +94,18 @@ export function QuizzesSection() {
   const [focus, setFocus] = useState("due");
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [starting, setStarting] = useState(false);
+  const [retentionReport, setRetentionReport] = useState<RetentionReport | null>(null);
+  const [upcoming, setUpcoming] = useState<UpcomingTest | null>(null);
+  const [quizOn, setQuizOn] = useState(false);
+  const [mcqKind, setMcqKind] = useState(true);
+  const [writtenKind, setWrittenKind] = useState(true);
+  const [applicationPct, setApplicationPct] = useState(30);
+  const [recommendations, setRecommendations] = useState<Record<string, SessionRecommendation>>({});
+  const [finished, setFinished] = useState<FinishedQuizRow[]>([]);
+  const [finishedOffset, setFinishedOffset] = useState(0);
+  const [finishedHasMore, setFinishedHasMore] = useState(false);
+  const [resultFilter, setResultFilter] = useState(0);
+  const finishedPageSize = 4;
 
   useEffect(() => {
     Promise.allSettled([listSubjects(), listSources(), getDueQueue(), listQuestions({}), listQuestions({ gold: true })]).then(
@@ -103,6 +150,11 @@ export function QuizzesSection() {
         setStatus("ready");
       },
     );
+    getRetention().then(setRetentionReport).catch(() => setRetentionReport(null));
+    getUpcomingTest().then(setUpcoming).catch(() => setUpcoming(null));
+    listFlags()
+      .then((body) => setQuizOn(body.flags.quiz_sessions === true))
+      .catch(() => setQuizOn(false));
   }, []);
 
   const names = useMemo(() => new Map(subjects.map((subject) => [subject.id, subject.name])), [subjects]);
@@ -115,10 +167,58 @@ export function QuizzesSection() {
     () => [...subjects].sort((a, b) => (dueBySubject[b.id] ?? 0) - (dueBySubject[a.id] ?? 0)).slice(0, 3),
     [subjects, dueBySubject],
   );
+
+  useEffect(() => {
+    if (!quizOn || !recommended.length) return;
+    let live = true;
+    Promise.all(
+      recommended.map((subject) =>
+        getSessionRecommendation(subject.id).then((row) => [subject.id, row] as const),
+      ),
+    )
+      .then((rows) => {
+        if (!live) return;
+        setRecommendations(Object.fromEntries(rows));
+      })
+      .catch(() => {
+        if (live) setRecommendations({});
+      });
+    return () => {
+      live = false;
+    };
+  }, [quizOn, recommended]);
+
+  useEffect(() => {
+    if (!quizOn) return;
+    let live = true;
+    const pass = resultFilter === 1 ? true : resultFilter === 2 ? false : undefined;
+    listFinishedSessions({ pass, limit: finishedPageSize, offset: finishedOffset })
+      .then((page) => {
+        if (!live) return;
+        setFinished(page.items);
+        setFinishedHasMore(page.has_more);
+      })
+      .catch(() => {
+        if (!live) setFinished([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [quizOn, resultFilter, finishedOffset]);
+
   const burst = countChoice === "custom" ? Number(customCount) || 10 : Number(countChoice) || 10;
+  const estimatedMinutes = minutesFor(burst);
+  const bannerPercent =
+    quizOn && openSession?.answered_count != null && openSession.quiz_length
+      ? Math.round((openSession.answered_count / Math.max(1, openSession.quiz_length)) * 100)
+      : sample.bannerPercent;
 
   async function start(next: { subjectId: string; sourceId?: string; mode: string; burst: number }) {
     if (!next.subjectId) return;
+    if (quizOn && !mcqKind && !writtenKind) {
+      push("Select at least one question type", "warning");
+      return;
+    }
     setStarting(true);
     try {
       const session = await createSession({
@@ -127,6 +227,14 @@ export function QuizzesSection() {
         grounding_mode: grounding,
         burst_size: next.burst,
         mode: next.mode,
+        ...(quizOn
+          ? {
+              kinds: { mcq: mcqKind, written: writtenKind },
+              weak_only: focus === "weak",
+              application_pct: applicationPct,
+              estimated_minutes: minutesFor(next.burst),
+            }
+          : {}),
       });
       setActiveSessionId(session.id);
       await router.push(`${basePath}/study/session/?id=${session.id}`);
@@ -140,6 +248,19 @@ export function QuizzesSection() {
   function resume(id: string) {
     setActiveSessionId(id);
     void router.push(`${basePath}/study/session/?id=${id}`);
+  }
+
+  async function retake(sessionId: string) {
+    setStarting(true);
+    try {
+      const session = await retakeSession(sessionId);
+      setActiveSessionId(session.id);
+      await router.push(`${basePath}/study/session/?id=${session.id}`);
+    } catch {
+      push("Could not retake quiz", "error");
+    } finally {
+      setStarting(false);
+    }
   }
 
   if (status === "loading") return <Loader label="Loading quizzes" />;
@@ -163,23 +284,28 @@ export function QuizzesSection() {
             <div>
               <div className="flex items-center gap-sm">
                 <span className="font-heading text-headline-sm text-foreground">{goldCount ?? 0}</span>
-                {/* BACKEND_GAP(quizzes-1) */}
-                <Badge label={sample.retention} tone="review" />
+                <Badge
+                  label={retentionReport ? `${Math.round(retentionReport.retention * 100)}% retained` : sample.retention}
+                  tone="review"
+                />
               </div>
               <p className="text-label-sm text-text-muted">Mastered concepts · High-yield retained</p>
             </div>
           </Card>
-          {/* BACKEND_GAP(quizzes-2) */}
           <Card className="flex min-w-0 items-center gap-sm p-sm lg:min-w-60">
             <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary-subtle text-primary">
               <Icon name="analytics" size="sm" />
             </span>
             <div>
               <div className="flex items-center gap-sm">
-                <span className="font-heading text-headline-sm text-foreground">{sample.readiness}</span>
-                <Badge label={sample.readinessBadge} tone="stable" />
+                <span className="font-heading text-headline-sm text-foreground">
+                  {upcoming ? `${upcoming.readiness}%` : sample.readiness}
+                </span>
+                <Badge label={upcoming?.band ?? sample.readinessBadge} tone="stable" />
               </div>
-              <p className="text-label-sm text-text-muted">{sample.readinessDetail}</p>
+              <p className="text-label-sm text-text-muted">
+                {upcoming ? `Target ${upcoming.target}% · ${upcoming.readiness_delta >= 0 ? "+" : ""}${upcoming.readiness_delta}` : sample.readinessDetail}
+              </p>
             </div>
           </Card>
         </div>
@@ -191,14 +317,19 @@ export function QuizzesSection() {
             <Icon name="play_arrow" size="sm" />
           </span>
           <div className="min-w-0 flex-1">
-            {/* BACKEND_GAP(quizzes-3) */}
             <p className="truncate text-label-md font-semibold text-foreground">
               {openSession
-                ? `${names.get(openSession.subject_id) ?? "Subject"} quiz · burst ${openSession.burst_size}`
+                ? quizOn && openSession.answered_count != null && openSession.quiz_length
+                  ? `${names.get(openSession.subject_id) ?? "Subject"} quiz · ${openSession.answered_count} of ${openSession.quiz_length} answered`
+                  : `${names.get(openSession.subject_id) ?? "Subject"} quiz · burst ${openSession.burst_size}`
                 : sample.bannerTitle}
             </p>
             {openSession ? (
-              <p className="text-body-sm text-text-muted">In progress</p>
+              quizOn && openSession.answered_count != null && openSession.quiz_length ? (
+                <ProgressBar value={bannerPercent} label={`${bannerPercent}% complete`} />
+              ) : (
+                <p className="text-body-sm text-text-muted">In progress</p>
+              )
             ) : (
               <ProgressBar value={sample.bannerPercent} label={`${sample.bannerPercent}% complete`} />
             )}
@@ -287,14 +418,27 @@ export function QuizzesSection() {
               />
             ) : null}
           </div>
-          {/* BACKEND_GAP(quizzes-4) */}
           <div className="flex flex-col gap-xs">
             <span className="text-label-sm uppercase tracking-wide text-text-muted">Question types</span>
             <div className="flex flex-wrap gap-xs">
-              <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={!quizOn}
+                title={quizOn ? undefined : "Coming soon"}
+                className={quizOn ? (mcqKind ? "bg-surface text-primary shadow-sm" : "") : "disabled:opacity-100"}
+                onClick={() => quizOn && setMcqKind((value) => !value)}
+              >
                 Multiple choice
               </Button>
-              <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={!quizOn}
+                title={quizOn ? undefined : "Coming soon"}
+                className={quizOn ? (writtenKind ? "bg-surface text-primary shadow-sm" : "") : "disabled:opacity-100"}
+                onClick={() => quizOn && setWrittenKind((value) => !value)}
+              >
                 Written answer
               </Button>
             </div>
@@ -310,14 +454,24 @@ export function QuizzesSection() {
               { value: "all", label: "Everything" },
             ]}
           />
-          {/* BACKEND_GAP(quizzes-5) */}
-          <Slider label={sample.application} min={0} max={50} value={30} disabled title="Coming soon" />
+          <Slider
+            label={sample.application}
+            min={0}
+            max={50}
+            value={applicationPct}
+            disabled={!quizOn}
+            title={quizOn ? undefined : "Coming soon"}
+            onChange={(event) => setApplicationPct(Number(event.target.value))}
+          />
         </div>
         <div className="flex flex-col items-start justify-between gap-sm sm:flex-row sm:items-center">
-          {/* BACKEND_GAP(quizzes-6) */}
           <span className="inline-flex items-center gap-xs text-body-sm text-text-muted">
             <Icon name="timer" size="sm" />
-            Estimated duration: ~{minutesFor(burst)} minutes
+            Estimated duration: ~
+            {quizOn
+              ? openSession?.estimated_minutes ?? estimatedMinutes
+              : minutesFor(burst)}{" "}
+            minutes
           </span>
           <div className="flex flex-wrap items-center gap-sm">
             <Button variant="quiet" disabled title="Coming soon" className="disabled:opacity-100">
@@ -373,8 +527,12 @@ export function QuizzesSection() {
                       </span>
                     ))}
                   </div>
-                  {/* BACKEND_GAP(quizzes-7) */}
-                  <p className="text-label-md text-foreground">Last score {sample.scores[index] ?? "—"}</p>
+                  <p className="text-label-md text-foreground">
+                    Last score{" "}
+                    {quizOn && recommendations[subject.id]?.last_score != null
+                      ? formatQuizScore(recommendations[subject.id].last_score).label
+                      : sample.scores[index] ?? "—"}
+                  </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-sm">
                   <Button variant="secondary" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
@@ -401,7 +559,6 @@ export function QuizzesSection() {
         </div>
       </div>
 
-      {/* BACKEND_GAP(quizzes-8) */}
       <div className="flex flex-col gap-sm">
         <div className="flex flex-col justify-between gap-sm lg:flex-row lg:items-end">
           <div>
@@ -415,47 +572,105 @@ export function QuizzesSection() {
               <FilterChip
                 key={label}
                 label={label}
-                selected={index === 0}
-                disabled
-                title={index === 0 ? undefined : "Coming soon"}
-                className="disabled:opacity-100"
+                selected={index === resultFilter}
+                disabled={!quizOn && index > 0}
+                title={quizOn || index === 0 ? undefined : "Coming soon"}
+                className={!quizOn && index > 0 ? "disabled:opacity-100" : ""}
+                onClick={() => {
+                  if (!quizOn && index > 0) return;
+                  setResultFilter(index);
+                  setFinishedOffset(0);
+                }}
               />
             ))}
           </div>
         </div>
         <Card className="flex flex-col gap-sm p-md">
-          {sample.results.map((row) => (
-            <div
-              key={row.title}
-              className="grid grid-cols-1 items-center gap-sm rounded-md bg-muted/40 p-md lg:grid-cols-[minmax(0,1.5fr)_7.5rem_6.5rem_8.5rem_7.5rem_8rem_auto]"
-            >
-              <div className="min-w-0">
-                <p className="truncate text-label-md font-semibold text-foreground">{row.title}</p>
-                <p className="mt-xs truncate text-body-sm text-text-muted">{row.subject}</p>
+          {(quizOn ? finished : sample.results).map((row) => {
+            if (quizOn) {
+              const live = row as FinishedQuizRow;
+              const score = formatQuizScore(live.score);
+              return (
+                <div
+                  key={live.id}
+                  className="grid grid-cols-1 items-center gap-sm rounded-md bg-muted/40 p-md lg:grid-cols-[minmax(0,1.5fr)_7.5rem_6.5rem_8.5rem_7.5rem_8rem_auto]"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-label-md font-semibold text-foreground">{live.concept}</p>
+                    <p className="mt-xs truncate text-body-sm text-text-muted">
+                      {names.get(live.subject_id) ?? "Subject"}
+                    </p>
+                  </div>
+                  <span className="truncate text-body-sm text-text-muted">{formatWhen(live.ended_at)}</span>
+                  <span className="truncate text-body-sm text-text-muted">—</span>
+                  <span className="truncate text-body-sm text-text-muted">{formatDuration(live.duration_s)}</span>
+                  <Badge label={score.label} tone={score.tone} />
+                  <span className="truncate text-body-sm text-text-muted">{live.concept}</span>
+                  <div className="flex gap-xs">
+                    <Button variant="quiet" size="sm" onClick={() => resume(live.id)}>
+                      Review
+                    </Button>
+                    <Button variant="quiet" size="sm" disabled={starting} onClick={() => retake(live.id)}>
+                      Retake
+                    </Button>
+                  </div>
+                </div>
+              );
+            }
+            const sampleRow = row as (typeof sample.results)[number];
+            return (
+              <div
+                key={sampleRow.title}
+                className="grid grid-cols-1 items-center gap-sm rounded-md bg-muted/40 p-md lg:grid-cols-[minmax(0,1.5fr)_7.5rem_6.5rem_8.5rem_7.5rem_8rem_auto]"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-label-md font-semibold text-foreground">{sampleRow.title}</p>
+                  <p className="mt-xs truncate text-body-sm text-text-muted">{sampleRow.subject}</p>
+                </div>
+                <span className="truncate text-body-sm text-text-muted">{sampleRow.when}</span>
+                <span className="truncate text-body-sm text-text-muted">{sampleRow.questions}</span>
+                <span className="truncate text-body-sm text-text-muted">{sampleRow.time}</span>
+                <Badge label={sampleRow.score} tone={sampleRow.tone} />
+                <span className="truncate text-body-sm text-text-muted">{sampleRow.concept}</span>
+                <div className="flex gap-xs">
+                  <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
+                    Review
+                  </Button>
+                  <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
+                    Retake
+                  </Button>
+                </div>
               </div>
-              <span className="truncate text-body-sm text-text-muted">{row.when}</span>
-              <span className="truncate text-body-sm text-text-muted">{row.questions}</span>
-              <span className="truncate text-body-sm text-text-muted">{row.time}</span>
-              <Badge label={row.score} tone={row.tone} />
-              <span className="truncate text-body-sm text-text-muted">{row.concept}</span>
-              <div className="flex gap-xs">
-                <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
-                  Review
-                </Button>
-                <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
-                  Retake
-                </Button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
           <div className="flex flex-wrap items-center justify-between gap-sm pt-sm">
-            <span className="text-body-sm text-text-muted">{sample.showing}</span>
+            <span className="text-body-sm text-text-muted">
+              {quizOn
+                ? `Showing ${finished.length} recorded assessments`
+                : sample.showing}
+            </span>
             <div className="flex items-center gap-xs">
-              <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={!quizOn || finishedOffset === 0}
+                title={quizOn ? undefined : "Coming soon"}
+                className={quizOn ? "" : "disabled:opacity-100"}
+                onClick={() => setFinishedOffset((value) => Math.max(0, value - finishedPageSize))}
+              >
                 <Icon name="chevron_left" size="sm" />
               </Button>
-              <span className="text-label-md text-text-muted">{sample.page}</span>
-              <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
+              <span className="text-label-md text-text-muted">
+                {quizOn ? `Page ${Math.floor(finishedOffset / finishedPageSize) + 1}` : sample.page}
+              </span>
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={!quizOn || !finishedHasMore}
+                title={quizOn ? undefined : "Coming soon"}
+                className={quizOn ? "" : "disabled:opacity-100"}
+                onClick={() => setFinishedOffset((value) => value + finishedPageSize)}
+              >
                 <Icon name="chevron_right" size="sm" />
               </Button>
             </div>

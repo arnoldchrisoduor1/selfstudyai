@@ -175,8 +175,7 @@ mod tests {
     use crate::types::{ParsedDocument, ParsedSection, ParsedTopic};
 
     fn long_sentence(word: &str, count: usize) -> String {
-        std::iter::repeat(word)
-            .take(count)
+        std::iter::repeat_n(word, count)
             .collect::<Vec<_>>()
             .join(" ")
     }

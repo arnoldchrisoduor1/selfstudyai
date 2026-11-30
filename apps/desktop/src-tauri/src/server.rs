@@ -27,7 +27,8 @@ pub fn spawn(port: u16) -> u16 {
             .expect("tokio runtime");
         runtime.block_on(async move {
             let store = storage::connect(&sqlite_url()).await.expect("database");
-            let state = api::AppState { store };
+            let files = std::env::temp_dir().join("self-study-files");
+            let state = api::AppState::new(store, files, 50 * 1024 * 1024);
             let origins = vec![
                 "http://tauri.localhost".to_owned(),
                 "https://tauri.localhost".to_owned(),

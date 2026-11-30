@@ -67,7 +67,7 @@ The product app uses `apps/web/src/lib/api-client.ts`. Default API: `http://127.
 Optional. Local-only use remains fully supported.
 
 - **Auth:** `/auth/*` — email/password, sessions, link-local, export, delete account.
-- **Sync:** `/sync/status`, `/sync/pull`, `/sync/push` — versioned rows and tombstones (`005_accounts_sync` migration).
+- **Sync:** `/sync/status`, `/sync/pull`, `/sync/push` — versioned rows and tombstones. Migrations run `001` through `009_phase3`.
 - **Credits:** `/credits/*` — ledger, mock top-up, admin adjust when `ADMIN_USER_ID` is set. **No real payment gateway** (`Docs/PAYMENTS_TODO.md`).
 
 See `Docs/FEATURES.md` and `Docs/ARCHITECTURE.md` for detail.
@@ -95,12 +95,13 @@ Rust: `tracing`. `APP_ENV=production` → JSON logs. Request completion lines in
 ```bash
 cp .env.example .env
 cargo run -p api
+cargo run -p api -- --seed
 npm install
 npm run dev:web
 npm run dev:landing
 ```
 
-API: `127.0.0.1:18080`. SQLite: `data/selfstudy.db`. Postgres: `postgres://` URL selects Postgres. Migrations `001`–`005_accounts_sync` on connect.
+API: `127.0.0.1:18080`. SQLite: `data/selfstudy.db`. Postgres: `postgres://` URL selects Postgres. Migrations `001`–`006` on connect. `--seed` loads one local subject from the sample note. `APP_ENV=production` refuses that command with `seed refused in production`.
 
 Docker (Nginx `8088`):
 
@@ -121,6 +122,7 @@ Set `NEXT_PUBLIC_APP_URL=http://localhost:8088/app/` when building landing for c
 ```bash
 cargo build --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+npm run generate:api-types
 npm run typecheck
 npm run lint:web
 cd apps/landing && npm run typecheck && npm run lint

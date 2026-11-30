@@ -85,7 +85,11 @@ struct ChatChoice {
 
 #[derive(Deserialize)]
 struct ChatChoiceMessage {
-    content: String,
+    /// Some models (reasoning / tool) may return null content with text elsewhere.
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
 }
 
 #[async_trait]
@@ -179,11 +183,22 @@ impl Provider for OpenAiCompatibleProvider {
             ))
         })?;
 
-        parsed
+        let choice = parsed
             .choices
             .into_iter()
             .next()
-            .map(|c| c.message.content)
-            .ok_or_else(|| AiError::request("chat response contained no choices"))
+            .ok_or_else(|| AiError::request("chat response contained no choices"))?;
+        let content = choice
+            .message
+            .content
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                choice
+                    .message
+                    .reasoning_content
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .ok_or_else(|| AiError::request("chat response contained empty content"))?;
+        Ok(content)
     }
 }

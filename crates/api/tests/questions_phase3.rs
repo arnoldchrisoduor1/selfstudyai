@@ -7,7 +7,7 @@ use http_body_util::BodyExt;
 use questions::{generate_burst, GenerateRequest, MockWebSearchProvider};
 use serde_json::{json, Value};
 use storage::{
-    AiProviderRepository, NewAiProvider, NewQuestion, QuestionRepository, SubjectRepository,
+    AiProviderRepository, NewAiProvider, NewQuestion, QuestionRepository,
     UsageEventRepository,
 };
 use study_core::{CognitiveMix, GroundingMode};
@@ -370,13 +370,7 @@ async fn online_burst_has_url_citations() {
 #[tokio::test]
 async fn gold_propose_confirm_reject() {
     let store = storage::connect("sqlite::memory:").await.expect("db");
-    let subject = store
-        .create_subject(study_core::NewSubject {
-            name: "Chem".into(),
-            description: None,
-        })
-        .await
-        .unwrap();
+    let subject = storage::fixtures::seed_subject(&store).await.unwrap();
     let proposed = store
         .create_question(NewQuestion {
             subject_id: subject.id.clone(),
@@ -455,6 +449,8 @@ async fn generate_burst_unit_with_mock_records_partial_ok() {
             dedupe_threshold: 0.95,
             provider_label: "mock".into(),
             propose_gold_for_core: false,
+            include_mcq: true,
+            include_written: true,
         },
     )
     .await

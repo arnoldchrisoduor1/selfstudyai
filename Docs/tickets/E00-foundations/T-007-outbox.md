@@ -5,7 +5,7 @@ epic: E00-foundations
 priority: P1
 size: M
 phase: 1
-status: todo
+status: done
 blocked_by: [T-001, T-002]
 gaps: []
 screens: []
@@ -113,11 +113,11 @@ An HTTP feed, webhooks, retry with backoff beyond the startup sweep, and emittin
 
 ## Definition of done
 
-- [ ] Migration applies and drops `outbox` on `down`
-- [ ] No public route; event names documented
-- [ ] Tests for the five event types that this ticket emits (ingest, answer, points, test, gold) are green
-- [ ] No placeholder or gap row
-- [ ] Flag `outbox` default off
+- [x] Migration applies and drops `outbox` on `down`
+- [x] No public route; event names documented
+- [x] Tests for the five event types that this ticket emits (ingest, answer, points, test, gold) are green
+- [x] No placeholder or gap row
+- [x] Flag `outbox` default off
 
 ## Open questions
 

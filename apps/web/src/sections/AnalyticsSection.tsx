@@ -13,26 +13,59 @@ import { useToast } from "@self-study/ui/useToast";
 
 import {
   createSession,
+  downloadAnalyticsExport,
+  getAnalyticsWindow,
+  getConcepts,
   getDailyActivity,
   getDashboard,
   getDueQueue,
   getLearningSettings,
+  getPointsBreakdown,
+  getRetention,
+  getStudyTime,
+  getSyllabus,
+  listFlags,
   listQuestions,
   listSources,
   listSubjects,
   listTests,
   listTopics,
+  type AnalyticsWindow,
+  type ConceptCounts,
   type DailyActivity,
   type Dashboard,
   type DueQueueItem,
   type FinalTest,
+  type PointsBreakdown,
   type Question,
+  type RetentionReport,
+  type StudyTimeReport,
 } from "@/lib/api-client";
 import { setActiveSessionId } from "@/lib/active-session";
 import { basePath } from "@/lib/nav";
 import { analyticsPlaceholder } from "@/lib/placeholders/analytics";
 
-type RangeId = "7" | "30" | "all";
+type RangeId = "7" | "30" | "all" | "semester";
+
+function rangeBounds(
+  range: RangeId,
+  activity: DailyActivity[],
+  window: AnalyticsWindow | null,
+): { from: string; to: string } | null {
+  const today = new Date();
+  const end = ymd(today);
+  if (range === "semester") {
+    if (window?.from && window?.to) return { from: window.from, to: window.to };
+    return null;
+  }
+  if (range === "all") {
+    if (activity.length === 0) return { from: end, to: end };
+    const sorted = [...activity].map((row) => row.date).sort();
+    return { from: sorted[0], to: end };
+  }
+  const days = range === "7" ? 7 : 30;
+  return { from: ymd(addDays(today, -(days - 1))), to: end };
+}
 
 interface TopicRow {
   key: string;
@@ -126,6 +159,102 @@ export function AnalyticsSection() {
   const [topics, setTopics] = useState<TopicRow[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [starting, setStarting] = useState(false);
+  const [retentionReport, setRetentionReport] = useState<RetentionReport | null>(null);
+  const [concepts, setConcepts] = useState<ConceptCounts | null>(null);
+  const [lapsesOnly, setLapsesOnly] = useState(false);
+  const [syllabusOn, setSyllabusOn] = useState(false);
+  const [reportingOn, setReportingOn] = useState(false);
+  const [exportOn, setExportOn] = useState(false);
+  const [studyOn, setStudyOn] = useState(false);
+  const [pointsOn, setPointsOn] = useState(false);
+  const [analyticsWindow, setAnalyticsWindow] = useState<AnalyticsWindow | null>(null);
+  const [semesterActivity, setSemesterActivity] = useState<DailyActivity[] | null>(null);
+  const [studyTime, setStudyTime] = useState<StudyTimeReport | null>(null);
+  const [pointsBreakdown, setPointsBreakdown] = useState<PointsBreakdown | null>(null);
+  const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    listFlags()
+      .then((body) => {
+        setReportingOn(body.flags.reporting_window === true);
+        setExportOn(body.flags.analytics_export === true);
+        setStudyOn(body.flags.study_time === true);
+        setPointsOn(body.flags.points_breakdown === true);
+      })
+      .catch(() => {
+        setReportingOn(false);
+        setExportOn(false);
+        setStudyOn(false);
+        setPointsOn(false);
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!reportingOn || range !== "semester") {
+      setSemesterActivity(null);
+      return;
+    }
+    let cancelled = false;
+    getAnalyticsWindow()
+      .then((win) => {
+        if (cancelled) return;
+        setAnalyticsWindow(win);
+        if (!win.from || !win.to) {
+          setSemesterActivity([]);
+          return;
+        }
+        return getDailyActivity(win.from, win.to).then((rows) => {
+          if (!cancelled) setSemesterActivity(rows);
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAnalyticsWindow(null);
+          setSemesterActivity([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [range, reportingOn]);
+
+  useEffect(() => {
+    if (!studyOn && !pointsOn) return;
+    const bounds = rangeBounds(range, activity, analyticsWindow);
+    if (!bounds) {
+      setStudyTime(null);
+      setPointsBreakdown(null);
+      return;
+    }
+    let cancelled = false;
+    const tasks: Promise<void>[] = [];
+    if (studyOn) {
+      tasks.push(
+        getStudyTime(bounds.from, bounds.to)
+          .then((row) => {
+            if (!cancelled) setStudyTime(row);
+          })
+          .catch(() => {
+            if (!cancelled) setStudyTime(null);
+          }),
+      );
+    }
+    if (pointsOn) {
+      tasks.push(
+        getPointsBreakdown(bounds.from, bounds.to)
+          .then((row) => {
+            if (!cancelled) setPointsBreakdown(row);
+          })
+          .catch(() => {
+            if (!cancelled) setPointsBreakdown(null);
+          }),
+      );
+    }
+    void Promise.all(tasks);
+    return () => {
+      cancelled = true;
+    };
+  }, [activity, analyticsWindow, pointsOn, range, studyOn]);
 
   useEffect(() => {
     Promise.allSettled([
@@ -152,20 +281,153 @@ export function AnalyticsSection() {
       setDueCount(due.length);
       const sources = sourceRows.status === "fulfilled" ? sourceRows.value : [];
       setTopics(await loadTopics(sources, questions, due));
+      const [retentionResult, conceptResult] = await Promise.allSettled([getRetention(), getConcepts()]);
+      if (retentionResult.status === "fulfilled") setRetentionReport(retentionResult.value);
+      if (conceptResult.status === "fulfilled") setConcepts(conceptResult.value);
+      if (subjectRows.status === "fulfilled") {
+        const pages = await Promise.allSettled(subjectRows.value.map((subject) => getSyllabus(subject.id)));
+        const live = pages.flatMap((page, index) => {
+          if (page.status !== "fulfilled") return [];
+          const subject = subjectRows.value[index];
+          return page.value.modules.map((module) => ({
+            key: module.id,
+            subjectId: subject.id,
+            topicId: module.id,
+            title: module.title,
+            curriculum: subject.name,
+            mastery: `${module.mastery_pct}%`,
+            stability: module.stability_band,
+            lapses: String(module.lapse_count),
+            status: module.status,
+            tone: (module.status === "strong" || module.status === "stable" || module.status === "review"
+              ? module.status
+              : "neutral") as TopicRow["tone"],
+            live: true,
+          }));
+        });
+        if (live.length) {
+          setSyllabusOn(true);
+          setTopics(live);
+        }
+      }
       setStatus("ready");
     });
   }, []);
 
-  const days = range === "all" ? null : Number(range);
-  const current = useMemo(() => sliceWindow(activity, days, 0), [activity, days]);
-  const previous = useMemo(() => (days == null ? [] : sliceWindow(activity, days, days)), [activity, days]);
+  useEffect(() => {
+    if (!syllabusOn) return;
+    let cancelled = false;
+    listSubjects()
+      .then(async (subjectRows) => {
+        const pages = await Promise.allSettled(subjectRows.map((subject) => getSyllabus(subject.id, lapsesOnly)));
+        if (cancelled) return;
+        setTopics(
+          pages.flatMap((page, index) => {
+            if (page.status !== "fulfilled") return [];
+            const subject = subjectRows[index];
+            return page.value.modules.map((module) => ({
+              key: module.id,
+              subjectId: subject.id,
+              topicId: module.id,
+              title: module.title,
+              curriculum: subject.name,
+              mastery: `${module.mastery_pct}%`,
+              stability: module.stability_band,
+              lapses: String(module.lapse_count),
+              status: module.status,
+              tone: (module.status === "strong" || module.status === "stable" || module.status === "review"
+                ? module.status
+                : "neutral") as TopicRow["tone"],
+              live: true,
+            }));
+          }),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [lapsesOnly, syllabusOn]);
+
+  const days = range === "all" || range === "semester" ? null : Number(range);
+  const activityForRange =
+    range === "semester" && reportingOn && semesterActivity != null ? semesterActivity : activity;
+  const current = useMemo(() => {
+    if (range === "semester") return activityForRange;
+    return sliceWindow(activityForRange, days, 0);
+  }, [activityForRange, days, range]);
+  const previous = useMemo(() => {
+    if (range === "semester" || days == null) return [];
+    return sliceWindow(activityForRange, days, days);
+  }, [activityForRange, days, range]);
   const studyHours = hoursOf(current);
   const previousHours = hoursOf(previous);
   const studyDelta =
     previousHours > 0 ? `${studyHours >= previousHours ? "+" : ""}${(((studyHours - previousHours) / previousHours) * 100).toFixed(1)}%` : null;
   const perDay = current.length ? studyHours / current.length : 0;
   const pointsTotal = dashboard?.total_points ?? 0;
-  const pointBase = pointsTotal > 0 ? pointsTotal : sample.samplePoints;
+  const pointBase =
+    pointsOn && pointsBreakdown && pointsBreakdown.total > 0
+      ? pointsBreakdown.total
+      : pointsTotal > 0
+        ? pointsTotal
+        : sample.samplePoints;
+
+  const loadRows =
+    studyOn && studyTime && studyTime.by_subject.length
+      ? studyTime.by_subject.map((row) => {
+          const hours = row.minutes / 60;
+          const pct =
+            studyTime.total_minutes > 0 ? Math.round((row.minutes / studyTime.total_minutes) * 100) : 0;
+          return { label: row.name, hours: hours.toFixed(1), pct };
+        })
+      : sample.load;
+
+  const modalityParts =
+    studyOn && studyTime
+      ? (() => {
+          const total = studyTime.by_modality.review + studyTime.by_modality.quiz + studyTime.by_modality.test + studyTime.by_modality.ingest;
+          const pct = (value: number) => (total > 0 ? Math.round((value / total) * 100) : 0);
+          return [
+            { label: "Review", pct: pct(studyTime.by_modality.review) },
+            { label: "Quiz", pct: pct(studyTime.by_modality.quiz) },
+            { label: "Test", pct: pct(studyTime.by_modality.test) },
+            { label: "Ingest", pct: pct(studyTime.by_modality.ingest) },
+          ];
+        })()
+      : sample.modality;
+
+  const peakCopy =
+    studyOn && studyTime?.peak
+      ? `Peak study window: ${studyTime.peak.start_hour}:00–${studyTime.peak.end_hour}:00 (${studyTime.peak.minutes} min)`
+      : sample.peak;
+
+  const pointParts =
+    pointsOn && pointsBreakdown && pointsBreakdown.total > 0
+      ? [
+          { label: "Reviews", pct: Math.round((pointsBreakdown.reviews / pointsBreakdown.total) * 100) },
+          { label: "Quizzes", pct: Math.round((pointsBreakdown.quizzes / pointsBreakdown.total) * 100) },
+          { label: "Gold", pct: Math.round((pointsBreakdown.gold / pointsBreakdown.total) * 100) },
+          { label: "Streak", pct: Math.round((pointsBreakdown.streak / pointsBreakdown.total) * 100) },
+        ]
+      : sample.points;
+
+  async function exportReport() {
+    const bounds = rangeBounds(range, activity, analyticsWindow);
+    if (!bounds) {
+      push("Set a reporting window first", "warning");
+      return;
+    }
+    setExporting(true);
+    try {
+      await downloadAnalyticsExport(bounds.from, bounds.to);
+      push("Export downloaded", "success");
+    } catch {
+      push("Export failed", "error");
+    } finally {
+      setExporting(false);
+    }
+  }
   const cells = useMemo(() => heatmapCells(activity), [activity]);
   const scored = useMemo(
     () =>
@@ -223,11 +485,22 @@ export function AnalyticsSection() {
         <div className="flex flex-wrap items-center gap-sm">
           <FilterChip label="7 days" selected={range === "7"} onClick={() => setRange("7")} />
           <FilterChip label="30 days" selected={range === "30"} onClick={() => setRange("30")} />
-          {/* BACKEND_GAP(analytics-1) */}
-          <FilterChip label="Semester" disabled title="Coming soon" className="disabled:opacity-100" />
+          <FilterChip
+            label="Semester"
+            selected={range === "semester"}
+            disabled={!reportingOn}
+            title={reportingOn ? undefined : "Coming soon"}
+            className={reportingOn ? "" : "disabled:opacity-100"}
+            onClick={() => reportingOn && setRange("semester")}
+          />
           <FilterChip label="All time" selected={range === "all"} onClick={() => setRange("all")} />
-          {/* BACKEND_GAP(analytics-2) */}
-          <Button variant="secondary" disabled title="Coming soon" className="disabled:opacity-100">
+          <Button
+            variant="secondary"
+            disabled={!exportOn || exporting}
+            title={exportOn ? undefined : "Coming soon"}
+            className={exportOn ? "" : "disabled:opacity-100"}
+            onClick={() => void exportReport()}
+          >
             <Icon name="download" size="sm" />
             Export report
           </Button>
@@ -251,7 +524,6 @@ export function AnalyticsSection() {
             </p>
           </div>
         </Card>
-        {/* BACKEND_GAP(analytics-3) */}
         <Card className="flex min-w-0 flex-col justify-between gap-sm overflow-hidden p-md">
           <div className="flex min-w-0 items-center justify-between gap-xs text-label-sm uppercase tracking-wide text-text-muted [&>span]:min-w-0">
             <span>Retention Rate</span>
@@ -259,13 +531,18 @@ export function AnalyticsSection() {
           </div>
           <div>
             <div className="flex flex-wrap items-baseline gap-xs">
-              <span className="font-heading text-headline-md text-foreground">{sample.retention}</span>
-              <span className="text-label-sm text-status-strong">{sample.retentionDelta}</span>
+              <span className="font-heading text-headline-md text-foreground">
+                {retentionReport ? `${Math.round(retentionReport.retention * 100)}%` : sample.retention}
+              </span>
+              <span className="text-label-sm text-status-strong">
+                {retentionReport
+                  ? `${retentionReport.retention_delta >= 0 ? "+" : ""}${Math.round(retentionReport.retention_delta * 100)} pts`
+                  : sample.retentionDelta}
+              </span>
             </div>
             <p className="mt-xs text-body-sm text-text-muted">Targeting {targetPct.toFixed(1)}% optimal recall balance</p>
           </div>
         </Card>
-        {/* BACKEND_GAP(analytics-4) */}
         <Card className="flex min-w-0 flex-col justify-between gap-sm overflow-hidden p-md">
           <div className="flex min-w-0 items-center justify-between gap-xs text-label-sm uppercase tracking-wide text-text-muted [&>span]:min-w-0">
             <span>Concepts Mastered</span>
@@ -273,8 +550,10 @@ export function AnalyticsSection() {
           </div>
           <div>
             <div className="flex flex-wrap items-baseline gap-xs">
-              <span className="font-heading text-headline-md text-foreground">{sample.concepts}</span>
-              <span className="text-body-sm text-text-muted">of {sample.conceptsTotal}</span>
+              <span className="font-heading text-headline-md text-foreground">
+                {concepts ? concepts.mastered : sample.concepts}
+              </span>
+              <span className="text-body-sm text-text-muted">of {concepts ? concepts.total : sample.conceptsTotal}</span>
             </div>
             <p className="mt-xs text-body-sm text-text-muted">
               {sample.coverage}
@@ -282,7 +561,6 @@ export function AnalyticsSection() {
             </p>
           </div>
         </Card>
-        {/* BACKEND_GAP(analytics-5) */}
         <Card className="flex min-w-0 flex-col justify-between gap-sm overflow-hidden p-md">
           <div className="flex min-w-0 items-center justify-between gap-xs text-label-sm uppercase tracking-wide text-text-muted [&>span]:min-w-0">
             <span>Knowledge Score</span>
@@ -290,9 +568,14 @@ export function AnalyticsSection() {
           </div>
           <div>
             <div className="flex flex-wrap items-baseline gap-xs">
-              <span className="font-heading text-headline-md text-foreground">{sample.score}</span>
+              <span className="font-heading text-headline-md text-foreground">
+                {dashboard.knowledge_score ?? sample.score}
+              </span>
               <span className="text-body-sm text-text-muted">{sample.scoreTotal}</span>
-              <Badge label={sample.scoreTone} tone="strong" />
+              <Badge
+                label={dashboard.knowledge_band ?? sample.scoreTone}
+                tone={dashboard.knowledge_band === "building" ? "review" : "strong"}
+              />
             </div>
             <p className="mt-xs text-body-sm text-text-muted">{sample.scoreDetail}</p>
           </div>
@@ -300,7 +583,6 @@ export function AnalyticsSection() {
       </div>
 
       <div className="grid min-w-0 grid-cols-1 items-start gap-md min-[795px]:grid-cols-12 [&>*]:min-w-0">
-        {/* BACKEND_GAP(analytics-3) */}
         <Card className="flex flex-col gap-md p-lg min-[795px]:col-span-8">
           <div className="flex flex-col justify-between gap-sm sm:flex-row sm:items-center">
             <div>
@@ -314,11 +596,24 @@ export function AnalyticsSection() {
               <span>Target {targetPct.toFixed(0)}%</span>
             </div>
           </div>
-          <Spark values={sample.decay} target={targetPct} />
+          <Spark
+            values={
+              retentionReport && retentionReport.by_elapsed_day.length
+                ? retentionReport.by_elapsed_day.map((bucket) => Math.round(bucket.retention * 100))
+                : sample.decay
+            }
+            target={retentionReport ? Math.round(retentionReport.desired_retention * 100) : targetPct}
+          />
           <div className="grid grid-cols-3 gap-xs text-center text-label-sm text-text-muted sm:grid-cols-6">
-            {sample.decayLabels.map((label, index) => (
-              <span key={label}>
-                {label} ({sample.decay[index]}%)
+            {(retentionReport && retentionReport.by_elapsed_day.length
+              ? retentionReport.by_elapsed_day.map((bucket) => ({
+                  label: `${bucket.elapsed_days}d`,
+                  value: Math.round(bucket.retention * 100),
+                }))
+              : sample.decayLabels.map((label, index) => ({ label, value: sample.decay[index] }))
+            ).map((bucket) => (
+              <span key={bucket.label}>
+                {bucket.label} ({bucket.value}%)
               </span>
             ))}
           </div>
@@ -329,14 +624,13 @@ export function AnalyticsSection() {
             </Button>
           </div>
         </Card>
-        {/* BACKEND_GAP(analytics-6) */}
         <Card className="flex flex-col gap-md p-lg min-[795px]:col-span-4">
           <div>
             <h2 className="font-heading text-headline-sm text-foreground">Cognitive Load &amp; Distribution</h2>
             <p className="text-body-sm text-text-muted">Study volume allocation across active curricula and learning formats.</p>
           </div>
           <div className="flex flex-col gap-sm">
-            {sample.load.map((row) => (
+            {loadRows.map((row) => (
               <div key={row.label}>
                 <div className="flex items-center justify-between text-label-md">
                   <span className="text-foreground">{row.label}</span>
@@ -353,23 +647,31 @@ export function AnalyticsSection() {
           <div>
             <p className="text-label-sm uppercase tracking-wide text-text-muted">Study Modality Mix</p>
             <div className="mt-sm flex h-2 overflow-hidden rounded-full">
-              {sample.modality.map((part, index) => (
+              {modalityParts.map((part, index) => (
                 <div
                   key={part.label}
-                  className={index === 0 ? "bg-primary" : index === 1 ? "bg-secondary" : "bg-status-review"}
+                  className={
+                    index === 0
+                      ? "bg-primary"
+                      : index === 1
+                        ? "bg-secondary"
+                        : index === 2
+                          ? "bg-status-review"
+                          : "bg-muted-foreground"
+                  }
                   style={{ width: `${part.pct}%` }}
                 />
               ))}
             </div>
             <div className="mt-sm flex flex-wrap gap-sm text-label-sm text-text-muted">
-              {sample.modality.map((part) => (
+              {modalityParts.map((part) => (
                 <span key={part.label}>
                   {part.label} {part.pct}%
                 </span>
               ))}
             </div>
           </div>
-          <p className="text-body-sm text-text-muted">{sample.peak}</p>
+          <p className="text-body-sm text-text-muted">{peakCopy}</p>
         </Card>
       </div>
 
@@ -388,7 +690,6 @@ export function AnalyticsSection() {
           <Heatmap days={cells} />
           <p className="text-label-sm text-text-muted">Today is {todayLabel}</p>
         </Card>
-        {/* BACKEND_GAP(analytics-7) */}
         <Card className="flex flex-col gap-md p-lg min-[795px]:col-span-4">
           <div>
             <h2 className="font-heading text-headline-sm text-foreground">Points Breakdown</h2>
@@ -399,7 +700,7 @@ export function AnalyticsSection() {
             <p className="text-body-sm text-text-muted">Earned this semester toward syllabus milestones</p>
           </div>
           <div className="flex flex-col gap-sm">
-            {sample.points.map((part) => (
+            {pointParts.map((part) => (
               <div key={part.label} className="flex items-center justify-between text-label-md">
                 <span className="text-foreground">{part.label}</span>
                 <span className="text-text-muted">
@@ -420,10 +721,16 @@ export function AnalyticsSection() {
               Local evaluation analytics detailing concept retrievability, stability intervals, and remediation priorities.
             </p>
           </div>
-          {/* BACKEND_GAP(analytics-8) */}
-          <Button variant="secondary" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={!syllabusOn}
+            title={syllabusOn ? undefined : "Coming soon"}
+            className="disabled:opacity-100"
+            onClick={() => setLapsesOnly((current) => !current)}
+          >
             <Icon name="filter_list" size="sm" />
-            Filter Lapses
+            {lapsesOnly ? "Show all topics" : "Filter Lapses"}
           </Button>
         </div>
         <div className="min-w-0 overflow-x-auto">
@@ -436,7 +743,7 @@ export function AnalyticsSection() {
               <span>Status</span>
               <span>Actions</span>
             </div>
-            {(topics.length ? topics : sampleTopics()).map((row) => (
+            {(topics.length ? topics.filter((row) => !lapsesOnly || Number(row.lapses) > 0) : sampleTopics()).map((row) => (
               <div
                 key={row.key}
                 className="grid grid-cols-[minmax(0,1.6fr)_5rem_7rem_5rem_7rem_auto] items-center gap-sm rounded-md bg-muted/40 p-sm"

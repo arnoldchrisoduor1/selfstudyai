@@ -10,6 +10,7 @@ use indexmap::IndexMap;
 use lopdf::{Document, Object, Outline};
 use pdf_extract::extract_text_from_mem_by_pages;
 use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 pub struct PdfParser;
 
@@ -24,7 +25,13 @@ impl Parser for PdfParser {
         })?;
         let title = read_pdf_title(&doc).unwrap_or_else(|| super::title_from_file_name(file_name));
 
-        let pages = extract_text_from_mem_by_pages(bytes)
+        // pdf-extract/cff-parser can panic on some font encodings (not just Err).
+        let pages = catch_unwind(AssertUnwindSafe(|| extract_text_from_mem_by_pages(bytes)))
+            .map_err(|_| {
+                IngestError::Parse(
+                    "PDF text extraction crashed (unsupported font encoding)".into(),
+                )
+            })?
             .map_err(|e| IngestError::Parse(format!("PDF text extraction failed: {e}")))?;
 
         if pages.iter().all(|p| p.trim().is_empty()) {

@@ -53,7 +53,6 @@ impl CreditsRepository for Store {
             kind: Set(kind.as_str().to_owned()),
             reference: Set(reference),
             created_at: Set(self.now()),
-            ..Default::default()
         };
         let model = active.insert(&self.db).await.map_err(map_query)?;
         Ok(entry_from(model))
@@ -119,7 +118,6 @@ impl CreditsRepository for Store {
             created_at: Set(self.now()),
             settled_at: Set(None),
             released_at: Set(None),
-            ..Default::default()
         };
         active.insert(&self.db).await.map_err(map_query)?;
         Ok(id)

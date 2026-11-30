@@ -95,7 +95,11 @@ export function apiGet<T>(path: string): Promise<T> {
   return request<T>("GET", path);
 }
 
-export function apiSend<T>(method: "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
+export function apiSend<T>(
+  method: "POST" | "PATCH" | "DELETE" | "PUT",
+  path: string,
+  body?: unknown,
+): Promise<T> {
   return request<T>(method, path, body);
 }
 
@@ -103,6 +107,16 @@ export interface Subject {
   id: string;
   name: string;
   description: string | null;
+  category?: string | null;
+  level?: string | null;
+  archived?: boolean;
+  due_count?: number;
+  exam_on?: string | null;
+  mastery_pct?: number;
+  mastery_delta?: number;
+  mastered_count?: number;
+  card_count?: number;
+  gold_accuracy?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -180,8 +194,12 @@ export interface Source {
   error: string | null;
   progress: number;
   needs_reembed: boolean;
+  bytes?: number;
+  page_count?: number | null;
+  author?: string | null;
   created_at: string;
   updated_at: string;
+  stages?: { name: string; status: string; error: string | null; position: number }[];
 }
 
 export interface Topic {
@@ -275,17 +293,35 @@ export function getSource(id: string): Promise<Source> {
   return apiGet(`/sources/${id}`);
 }
 
+export function listFlags(): Promise<{ flags: Record<string, boolean> }> {
+  return apiGet("/flags");
+}
+
+export interface LibrarySummary {
+  storage_used: number;
+  storage_quota: number;
+  source_count: number;
+}
+
+export function librarySummary(): Promise<LibrarySummary> {
+  return apiGet("/library/summary");
+}
+
 export function uploadSource(input: {
   subjectId: string;
   file: File;
   title?: string;
   kind?: string;
+  generateQuestions?: boolean;
+  ocr?: boolean;
 }): Promise<Source> {
   const form = new FormData();
   form.append("subject_id", input.subjectId);
   form.append("file", input.file);
   if (input.title) form.append("title", input.title);
   if (input.kind) form.append("kind", input.kind);
+  if (input.generateQuestions) form.append("generate_questions", "true");
+  if (input.ocr) form.append("ocr", "true");
   return uploadRequest("/sources", form);
 }
 
@@ -370,6 +406,12 @@ export function setDefaultProvider(providerId: string): Promise<void> {
 export interface SessionScope {
   source_ids: string[];
   topic_ids: string[];
+  question_ids?: string[];
+}
+
+export interface SessionKinds {
+  mcq: boolean;
+  written: boolean;
 }
 
 export interface StudySession {
@@ -381,6 +423,12 @@ export interface StudySession {
   mode: string;
   started_at: string;
   ended_at: string | null;
+  answered_count?: number;
+  quiz_length?: number;
+  kinds?: SessionKinds;
+  application_pct?: number;
+  estimated_minutes?: number;
+  weak_only?: boolean;
 }
 
 export interface QuestionPublic {
@@ -392,6 +440,7 @@ export interface QuestionPublic {
   cognitive_level: string;
   stem: string;
   options: string[] | null;
+  criteria?: string[];
   grounding: string;
   citations: {
     type?: string;
@@ -477,6 +526,10 @@ export function createSession(input: {
   burst_size?: number;
   resume_session_id?: string;
   mode?: string;
+  kinds?: SessionKinds;
+  weak_only?: boolean;
+  application_pct?: number;
+  estimated_minutes?: number;
 }): Promise<StudySession> {
   return apiSend("POST", "/sessions", input);
 }
@@ -504,9 +557,25 @@ export function submitAnswer(
     answer_text?: string;
     selected_option?: string;
     time_taken_ms?: number;
+    rating?: string;
   },
 ): Promise<AnswerResponse> {
   return apiSend("POST", `/sessions/${sessionId}/answer`, input);
+}
+
+export interface RatingIntervals {
+  again: number;
+  hard: number;
+  good: number;
+  easy: number;
+}
+
+export function previewIntervals(sessionId: string, questionId: string): Promise<{ question_id: string; intervals: RatingIntervals }> {
+  return apiSend("POST", `/sessions/${sessionId}/preview`, { question_id: questionId });
+}
+
+export function buryCard(questionId: string): Promise<{ question_id: string; buried_until: string }> {
+  return apiSend("POST", `/cards/${questionId}/bury`);
 }
 
 export function overrideGrade(
@@ -623,6 +692,8 @@ export interface StreakInfo {
   current: number;
   longest: number;
   timezone: string;
+  next_days?: number | null;
+  next_label?: string | null;
 }
 
 export interface DailyGoalProgress {
@@ -652,6 +723,7 @@ export interface MasteryRow {
   retention_estimate: number;
   recent_accuracy: number;
   due_count: number;
+  subject_id?: string;
 }
 
 export interface Dashboard {
@@ -661,12 +733,23 @@ export interface Dashboard {
   streak: StreakInfo;
   today: DailyGoalProgress;
   due_today: number;
+  estimated_review_minutes?: number;
+  subjects_due?: number;
   heatmap: HeatmapDay[];
   accuracy_trend: TrendPoint[];
   points_trend: TrendPoint[];
   mastery: MasteryRow[];
   weakest_topics: MasteryRow[];
   recent_tests: FinalTest[];
+  mastered_count?: number;
+  mastered_delta?: number;
+  stability_pct?: number;
+  gold_count?: number;
+  gold_delta?: number;
+  gold_accuracy?: number | null;
+  knowledge_score?: number;
+  knowledge_score_delta?: number;
+  knowledge_band?: string;
 }
 
 export interface DueQueueItem {
@@ -685,6 +768,16 @@ export interface DueQueueItem {
     updated_at: string;
   };
   overdue_days: number;
+  subject_id?: string;
+  subject_name?: string;
+  question_title?: string;
+}
+
+export interface DueQueueLoad {
+  items: DueQueueItem[];
+  estimated_review_minutes: number;
+  mean_stability_days: number;
+  subjects_due: number;
 }
 
 export interface RatingThresholds {
@@ -719,6 +812,17 @@ export interface TestDefaults {
   kind_written_pct: number;
 }
 
+export interface TutorSettings {
+  chunk_words: number;
+  check_every_n_chunks: number;
+  max_reteach: number;
+  max_depth: number;
+  application_question_threshold: number;
+  daily_points_cap: number;
+  session_credit_cap: number;
+  idle_days: number;
+}
+
 export interface LearningSettings {
   desired_retention: number;
   daily_goal: number;
@@ -729,6 +833,12 @@ export interface LearningSettings {
   points: PointsConfig;
   streak: { daily_goal_questions: number };
   test_defaults: TestDefaults;
+  fsrs_weights?: number[] | null;
+  maximum_interval_days?: number | null;
+  schedule_updated_at?: string | null;
+  fsrs_auto_tune?: boolean;
+  semester_start?: string | null;
+  tutor: TutorSettings;
 }
 
 export interface LearningSettingsSources {
@@ -739,6 +849,7 @@ export interface LearningSettingsSources {
   timezone: string;
   points: string;
   test_defaults: string;
+  tutor: string;
 }
 
 export interface ResolvedLearningSettings {
@@ -755,6 +866,11 @@ export interface LearningSettingsPatch {
   rating_thresholds?: RatingThresholds;
   points?: PointsConfig;
   test_defaults?: TestDefaults;
+  fsrs_weights?: number[] | null;
+  maximum_interval_days?: number | null;
+  fsrs_auto_tune?: boolean;
+  semester_start?: string | null;
+  tutor?: TutorSettings;
 }
 
 export interface PointsLedgerEntry {
@@ -774,6 +890,8 @@ export interface DailyActivity {
   points_earned: number;
   minutes_studied: number;
   goal_met: boolean;
+  retention?: number | null;
+  cards_mastered?: number;
 }
 
 export interface TestKindMix {
@@ -810,11 +928,17 @@ export interface FinalTest {
   integrity_status: string;
   created_at: string;
   updated_at: string;
+  title?: string;
+  format?: string;
+  answered_count?: number;
+  time_taken_s?: number | null;
+  exit_count?: number;
 }
 
 export interface TestDetail {
   test: FinalTest;
   questions: QuestionPublic[];
+  answered_count?: number;
 }
 
 export interface TestAnswerResponse {
@@ -828,6 +952,7 @@ export interface IntegrityEvent {
   kind: string;
   at: string;
   meta: Record<string, unknown>;
+  duration_s?: number | null;
 }
 
 export interface TopicBreakdown {
@@ -838,11 +963,20 @@ export interface TopicBreakdown {
   average_score: number;
 }
 
+export interface RubricCriterion {
+  name: string;
+  satisfied: boolean;
+  weight: number;
+}
+
 export interface TestQuestionResult {
   question_id: string;
   position: number;
   attempt: Attempt | null;
   question: Question;
+  points?: number;
+  points_max?: number;
+  rubric?: RubricCriterion[];
 }
 
 export interface TestResults {
@@ -863,8 +997,79 @@ export function getDashboard(): Promise<Dashboard> {
   return apiGet("/dashboard");
 }
 
-export function getDueQueue(subjectId?: string): Promise<DueQueueItem[]> {
+export async function getDueQueue(subjectId?: string): Promise<DueQueueItem[]> {
+  const body = await apiGet<DueQueueItem[] | DueQueueLoad>(`/due-queue${subjectQuery(subjectId)}`);
+  return Array.isArray(body) ? body : body.items;
+}
+
+export function getDueQueueLoad(subjectId?: string): Promise<DueQueueItem[] | DueQueueLoad> {
   return apiGet(`/due-queue${subjectQuery(subjectId)}`);
+}
+
+export interface ForecastDay {
+  date: string;
+  count: number;
+}
+
+export function getDueForecast(days = 7): Promise<{ timezone: string; days: ForecastDay[] }> {
+  return apiGet(`/due-queue/forecast?days=${days}`);
+}
+
+export function getDueProjection(desiredRetention: number): Promise<{
+  desired_retention: number;
+  projected_daily_cards: number;
+}> {
+  return apiGet(`/due-queue/projection?desired_retention=${desiredRetention}`);
+}
+
+export interface NextBatch {
+  title: string | null;
+  reason: string | null;
+  question_ids: string[];
+  estimated_minutes: number;
+  points_multiplier: number;
+}
+
+export function getNextBatch(): Promise<NextBatch> {
+  return apiGet("/due-queue/next-batch");
+}
+
+export function resetFsrs(): Promise<ResolvedLearningSettings> {
+  return apiSend("POST", "/learning-settings/reset-fsrs");
+}
+
+export function optimizeFsrs(): Promise<{ job_id: string }> {
+  return apiSend("POST", "/learning-settings/optimize");
+}
+
+export function getJob(id: string): Promise<{ id: string; status: string; error: string | null; progress: number }> {
+  return apiGet(`/jobs/${id}`);
+}
+
+export interface ImportItem {
+  id: string;
+  file_name: string;
+  subject_id: string;
+  subject_name: string;
+  status: string;
+  created_at: string;
+  deleted_at: string | null;
+}
+
+export function listImports(): Promise<{ items: ImportItem[]; limit: number; offset: number; has_more: boolean }> {
+  return apiGet("/sources/imports");
+}
+
+export function importSourceUrl(input: { subject_id: string; url: string; title?: string }): Promise<Source> {
+  return apiSend("POST", "/sources/url", input);
+}
+
+export function cancelSource(id: string): Promise<{ id: string; status: string }> {
+  return apiSend("POST", `/sources/${id}/cancel`);
+}
+
+export function retrySource(id: string): Promise<Source> {
+  return apiSend("POST", `/sources/${id}/retry`);
 }
 
 export function getLearningSettings(subjectId?: string): Promise<ResolvedLearningSettings> {
@@ -876,6 +1081,144 @@ export function updateLearningSettings(
   subjectId?: string,
 ): Promise<ResolvedLearningSettings> {
   return apiSend("PATCH", `/learning-settings${subjectQuery(subjectId)}`, patch);
+}
+
+export interface TutorOutlineStep {
+  id: string;
+  index: number;
+  provenance: "from_source" | "supplemented";
+}
+
+export interface TutorChunkView {
+  id: string;
+  text: string;
+  provenance: "from_source" | "supplemented";
+  citations: QuestionPublic["citations"];
+  depth: number;
+}
+
+export interface TutorMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  chunk_id: string | null;
+  streaming_finished: boolean;
+  created_at: string;
+}
+
+export interface TutorSessionView {
+  session_id: string;
+  ended_at?: string | null;
+  step: number;
+  phase: "teaching" | "pending_check" | "gate_passed" | "gate_failed" | "topic_done";
+  subject_id: string;
+  topic_id: string;
+  run_id: string;
+  needs_review: boolean;
+  credit_blocked: boolean;
+  credit_used: number;
+  session_credit_cap: number;
+  depth_reached: number;
+  max_depth: number;
+  chunks_seen: number;
+  checks_served: number;
+  replayed: boolean;
+  suggest_move_on: boolean;
+  outline: TutorOutlineStep[];
+  current_chunk: TutorChunkView | null;
+  pending_check: {
+    covers_chunk_id: string;
+    provenance: "from_source" | "supplemented";
+    is_reteach_followup: boolean;
+    question: QuestionPublic | null;
+  } | null;
+  application_question: QuestionPublic | null;
+  messages: TutorMessage[];
+  gate: { passed: boolean; needs_review: boolean } | null;
+  feedback?: { score: number; question_id: string; provenance: string | null };
+}
+
+export interface TutorSessionSummary {
+  id: string;
+  subject_id: string;
+  topic_id: string;
+  run_id: string;
+  step: number;
+  ended_at: string | null;
+  credit_blocked: boolean;
+  last_activity_at: string;
+}
+
+export function listTutorSessions(): Promise<TutorSessionSummary[]> {
+  return apiGet("/tutor/sessions");
+}
+
+export function startTutorSession(input: { subject_id: string; topic_id?: string }): Promise<TutorSessionView> {
+  return apiSend("POST", "/tutor/sessions", input);
+}
+
+export function getTutorSession(id: string): Promise<TutorSessionView> {
+  return apiGet(`/tutor/sessions/${id}`);
+}
+
+export function tutorAct(
+  id: string,
+  input: { action: string; action_id: string; expected_step: number },
+): Promise<TutorSessionView> {
+  return apiSend("POST", `/tutor/sessions/${id}/act`, input);
+}
+
+export function tutorAnswer(
+  id: string,
+  input: {
+    action_id: string;
+    expected_step: number;
+    question_id: string;
+    selected_option?: string;
+    answer_text?: string;
+  },
+): Promise<TutorSessionView> {
+  return apiSend("POST", `/tutor/sessions/${id}/answer`, input);
+}
+
+export function restartTutorSession(
+  id: string,
+  input: { action_id: string; expected_step: number },
+): Promise<TutorSessionView> {
+  return apiSend("POST", `/tutor/sessions/${id}/restart`, { action: "restart", ...input });
+}
+
+export async function tutorChat(id: string, text: string): Promise<string> {
+  const started = performance.now();
+  const response = await fetch(`${apiBase()}/tutor/sessions/${id}/chat`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      Accept: "text/event-stream",
+      "Content-Type": "application/json",
+      ...clientHeaders(),
+    },
+    body: JSON.stringify({ text }),
+  });
+  if (!response.ok) {
+    logger.error("api", "api request failed", {
+      method: "POST",
+      path: `/tutor/sessions/${id}/chat`,
+      status: response.status,
+      requestId: response.headers.get("x-request-id"),
+      durationMs: Math.round(performance.now() - started),
+    });
+    throw new ApiError(response.status, "POST", `/tutor/sessions/${id}/chat`, response.headers.get("x-request-id"));
+  }
+  const raw = await response.text();
+  const tokens: string[] = [];
+  for (const block of raw.split("\n\n")) {
+    const line = block.trim();
+    if (!line.startsWith("data:")) continue;
+    const payload = JSON.parse(line.slice(5).trim()) as { token?: string; done?: boolean };
+    if (payload.token) tokens.push(payload.token);
+  }
+  return tokens.join(" ");
 }
 
 export function getPointsLedger(limit = 50): Promise<PointsLedgerEntry[]> {
@@ -894,8 +1237,122 @@ export function getDailyActivity(from?: string, to?: string): Promise<DailyActiv
   return apiGet(`/daily-activity${query ? `?${query}` : ""}`);
 }
 
-export function createTest(config: TestConfig): Promise<FinalTest> {
-  return apiSend("POST", "/tests", config);
+export function clearLearningOverride(subjectId: string): Promise<ResolvedLearningSettings> {
+  return apiSend("DELETE", `/learning-settings/overrides?subject_id=${encodeURIComponent(subjectId)}`);
+}
+
+export interface UpcomingTest {
+  subject_id: string | null;
+  exam_on: string | null;
+  days_until: number | null;
+  readiness: number;
+  readiness_delta: number;
+  band: string;
+  target: number;
+}
+
+export function getUpcomingTest(subjectId?: string): Promise<UpcomingTest> {
+  const query = subjectId ? `?subject_id=${encodeURIComponent(subjectId)}` : "";
+  return apiGet(`/tests/upcoming${query}`);
+}
+
+export interface ConceptCounts {
+  mastered: number;
+  total: number;
+}
+
+export function getConcepts(subjectId?: string): Promise<ConceptCounts> {
+  const query = subjectId ? `?subject_id=${encodeURIComponent(subjectId)}` : "";
+  return apiGet(`/analytics/concepts${query}`);
+}
+
+export interface SyllabusModule {
+  id: string;
+  title: string;
+  parent_id: string | null;
+  position: number;
+  is_core: boolean;
+  card_count: number;
+  mastered_count: number;
+  mastery_pct: number;
+  status: string;
+  stability_band: string;
+  lapse_count: number;
+}
+
+export interface Syllabus {
+  subject_id: string;
+  category: string | null;
+  covered_topics: number;
+  total_topics: number;
+  modules: SyllabusModule[];
+}
+
+export function getSyllabus(subjectId: string, lapsesOnly = false): Promise<Syllabus> {
+  const query = lapsesOnly ? "?lapses=true" : "";
+  return apiGet(`/subjects/${subjectId}/syllabus${query}`);
+}
+
+export interface SubjectProgress {
+  subject_id: string;
+  category: string | null;
+  chapter_id: string | null;
+  chapter_title: string | null;
+  completion_pct: number;
+  mastered_count: number;
+  card_count: number;
+  note_count: number;
+  last_studied_at: string | null;
+}
+
+export function getSubjectProgress(subjectId: string): Promise<SubjectProgress> {
+  return apiGet(`/subjects/${subjectId}/progress`);
+}
+
+export interface ResumePlan {
+  subject_id: string;
+  topic_ids: string[];
+}
+
+export function getResumePlan(subjectId: string): Promise<ResumePlan> {
+  return apiGet(`/subjects/${subjectId}/resume`);
+}
+
+export interface RetentionReport {
+  retention: number;
+  retention_delta: number;
+  desired_retention: number;
+  by_elapsed_day: { elapsed_days: number; retention: number }[];
+}
+
+export function getRetention(): Promise<RetentionReport> {
+  return apiGet("/analytics/retention");
+}
+
+export async function downloadDeck(subjectId?: string): Promise<void> {
+  const query = subjectId ? `?subject_id=${encodeURIComponent(subjectId)}` : "";
+  const path = `/exports/deck${query}`;
+  const response = await fetch(`${apiBase()}${path}`, {
+    credentials: "include",
+    headers: { Accept: "application/json", ...clientHeaders() },
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, "GET", path, response.headers.get("x-request-id"));
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "deck.json";
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export function createTest(
+  config: TestConfig,
+  extras?: { title?: string; format?: string },
+): Promise<FinalTest> {
+  return apiSend("POST", "/tests", { ...config, ...extras });
 }
 
 export function listTests(subjectId?: string): Promise<FinalTest[]> {
@@ -987,10 +1444,17 @@ export interface SignInResponse {
 
 export type SyncState = "synced" | "syncing" | "offline" | "error";
 
+export interface SyncDeviceSummary {
+  device_id: string;
+  last_sync_at: string;
+}
+
 export interface SyncStatus {
   state: SyncState;
   last_sync_at: string | null;
   message: string | null;
+  encrypted?: boolean;
+  devices?: SyncDeviceSummary[];
 }
 
 export interface SyncRecord {
@@ -1015,10 +1479,19 @@ export interface SyncPushResponse {
   errors: string[];
 }
 
+export interface CreditsAutoReload {
+  enabled: boolean;
+  threshold: number | null;
+  amount: number | null;
+}
+
 export interface CreditsBalance {
   balance: number;
   reserved: number;
   available: number;
+  tier?: string;
+  reset_at?: string | null;
+  auto_reload?: CreditsAutoReload;
 }
 
 export interface CreditsLedgerEntry {
@@ -1028,6 +1501,8 @@ export interface CreditsLedgerEntry {
   kind: string;
   reference: string | null;
   created_at: string;
+  title?: string | null;
+  detail?: string | null;
 }
 
 export interface ExportPayload {
@@ -1123,4 +1598,217 @@ export function topupCredits(input: { amount_credits: number; idempotency_key: s
 
 export function fetchExport(): Promise<ExportPayload> {
   return apiGet("/export");
+}
+
+// ─── Phase 4 UI gaps ───────────────────────────────────────────────────────────
+
+export interface InferenceModeView {
+  mode: string;
+  provider_id: string | null;
+  has_api_key?: boolean | null;
+  api_key_hint?: string | null;
+  platform_key_configured: boolean;
+}
+
+export function getInferenceMode(): Promise<InferenceModeView> {
+  return apiGet("/inference-mode");
+}
+
+export function putInferenceMode(input: { mode: string; provider_id?: string | null }): Promise<InferenceModeView> {
+  return apiSend("PUT", "/inference-mode", input);
+}
+
+export function testInferenceMode(): Promise<{ ok: boolean }> {
+  return apiSend("POST", "/inference-mode/test", {});
+}
+
+export interface SearchAnswerCitation {
+  hit_id: string;
+  source_id: string;
+  page_ref: string | null;
+  quote: string;
+}
+
+export function searchAnswer(input: {
+  question: string;
+  subject_id?: string;
+  source_id?: string;
+  topic_id?: string;
+  limit?: number;
+}): Promise<{ answer: string; citations: SearchAnswerCitation[] }> {
+  return apiSend("POST", "/search/answer", input);
+}
+
+export interface FinishedQuizRow {
+  id: string;
+  subject_id: string;
+  concept: string;
+  score: number | null;
+  passed: boolean;
+  duration_s: number | null;
+  ended_at: string | null;
+}
+
+export interface FinishedSessionsPage {
+  items: FinishedQuizRow[];
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export function listFinishedSessions(input?: {
+  subject_id?: string;
+  pass?: boolean;
+  limit?: number;
+  offset?: number;
+}): Promise<FinishedSessionsPage> {
+  const params = new URLSearchParams({ status: "finished" });
+  if (input?.subject_id) params.set("subject_id", input.subject_id);
+  if (input?.pass !== undefined) params.set("pass", input.pass ? "true" : "false");
+  if (input?.limit !== undefined) params.set("limit", String(input.limit));
+  if (input?.offset !== undefined) params.set("offset", String(input.offset));
+  return apiGet(`/sessions?${params.toString()}`);
+}
+
+export interface SessionRecommendation {
+  subject_id: string;
+  category: string | null;
+  due_at: string | null;
+  last_score: number | null;
+  weak_topic_ids: string[];
+}
+
+export function getSessionRecommendation(subjectId: string): Promise<SessionRecommendation> {
+  return apiGet(`/sessions/recommendation?subject_id=${encodeURIComponent(subjectId)}`);
+}
+
+export function retakeSession(sessionId: string): Promise<StudySession> {
+  return apiSend("POST", `/sessions/${sessionId}/retake`);
+}
+
+export async function downloadTestResultsExport(testId: string): Promise<void> {
+  const path = `/tests/${testId}/results.export`;
+  const response = await fetch(`${apiBase()}${path}`, {
+    credentials: "include",
+    headers: { Accept: "application/json", ...clientHeaders() },
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, "GET", path, response.headers.get("x-request-id"));
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `test-${testId}-results.json`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export function createCardsFromMistakes(testId: string): Promise<{ question_ids: string[] }> {
+  return apiSend("POST", `/tests/${testId}/cards-from-mistakes`, {});
+}
+
+// ─── Phase 5 UI gaps ───────────────────────────────────────────────────────────
+
+export function putCreditsAutoReload(input: CreditsAutoReload): Promise<CreditsBalance> {
+  return apiSend("PUT", "/credits/auto-reload", input);
+}
+
+export async function downloadCreditsLedgerCsv(): Promise<void> {
+  const path = "/credits/ledger.csv";
+  const response = await fetch(`${apiBase()}${path}`, {
+    credentials: "include",
+    headers: { Accept: "text/csv", ...clientHeaders() },
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, "GET", path, response.headers.get("x-request-id"));
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "credits-ledger.csv";
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export interface AnalyticsWindow {
+  semester_start: string | null;
+  from: string | null;
+  to: string | null;
+}
+
+export function getAnalyticsWindow(): Promise<AnalyticsWindow> {
+  return apiGet("/analytics/window");
+}
+
+export interface StudyTimeReport {
+  total_minutes: number;
+  by_subject: { subject_id: string; name: string; minutes: number }[];
+  by_modality: { review: number; quiz: number; test: number; ingest: number };
+  by_hour?: number[];
+  peak: { start_hour: number; end_hour: number; minutes: number } | null;
+}
+
+export function getStudyTime(from: string, to: string): Promise<StudyTimeReport> {
+  const params = new URLSearchParams({ from, to });
+  return apiGet(`/analytics/study-time?${params.toString()}`);
+}
+
+export interface PointsBreakdown {
+  from: string;
+  to: string;
+  total: number;
+  reviews: number;
+  quizzes: number;
+  gold: number;
+  streak: number;
+}
+
+export function getPointsBreakdown(from: string, to: string): Promise<PointsBreakdown> {
+  const params = new URLSearchParams({ from, to });
+  return apiGet(`/points/breakdown?${params.toString()}`);
+}
+
+export async function downloadAnalyticsExport(from: string, to: string): Promise<void> {
+  const params = new URLSearchParams({ from, to });
+  const path = `/exports/analytics?${params.toString()}`;
+  const response = await fetch(`${apiBase()}${path}`, {
+    credentials: "include",
+    headers: { Accept: "application/json", ...clientHeaders() },
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, "GET", path, response.headers.get("x-request-id"));
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `analytics-${from}-${to}.json`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export type ActivityKind = "upload" | "quiz" | "gold" | "review" | "test";
+
+export interface ActivityItem {
+  kind: ActivityKind;
+  title: string;
+  detail: string;
+  occurred_at: string;
+}
+
+export interface ActivityPage {
+  items: ActivityItem[];
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export function listActivity(limit = 50, offset = 0): Promise<ActivityPage> {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return apiGet(`/activity?${params.toString()}`);
 }
