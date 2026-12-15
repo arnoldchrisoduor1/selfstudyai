@@ -37,14 +37,12 @@ fn parse_markdown(content: &str, doc_title: String) -> Result<ParsedDocument, In
                 page_ref: None,
             });
         } else if topics.is_empty() {
-            topics.push(ParsedTopic {
-                title: doc_title.clone(),
-                parent_index: None,
-                sections: vec![ParsedSection {
-                    text,
-                    page_ref: None,
-                }],
+            let mut topic = ParsedTopic::new(doc_title.clone(), None);
+            topic.sections.push(ParsedSection {
+                text,
+                page_ref: None,
             });
+            topics.push(topic);
         }
     };
 
@@ -63,11 +61,7 @@ fn parse_markdown(content: &str, doc_title: String) -> Result<ParsedDocument, In
             }
             let parent_index = stack.last().map(|(_, i)| *i);
             let idx = topics.len();
-            topics.push(ParsedTopic {
-                title,
-                parent_index,
-                sections: Vec::new(),
-            });
+            topics.push(ParsedTopic::new(title, parent_index));
             stack.push((level, idx));
             current_topic = Some(idx);
         } else {
@@ -83,14 +77,14 @@ fn parse_markdown(content: &str, doc_title: String) -> Result<ParsedDocument, In
         }
         return Ok(ParsedDocument {
             title: doc_title,
-            topics: vec![ParsedTopic {
-                title: "Document".to_string(),
-                parent_index: None,
-                sections: vec![ParsedSection {
+            topics: {
+                let mut topic = ParsedTopic::new("Document".to_string(), None);
+                topic.sections.push(ParsedSection {
                     text,
                     page_ref: None,
-                }],
-            }],
+                });
+                vec![topic]
+            },
         });
     }
 

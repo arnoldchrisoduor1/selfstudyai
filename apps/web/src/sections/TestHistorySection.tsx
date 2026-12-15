@@ -32,7 +32,6 @@ import {
   type UpcomingTest,
 } from "@/lib/api-client";
 import { basePath } from "@/lib/nav";
-import { finalTestsPlaceholder } from "@/lib/placeholders/final-tests";
 
 const fieldClass =
   "[&_label]:gap-xs [&_label>span]:text-label-sm [&_label>span]:uppercase [&_label>span]:tracking-wide [&_label>span]:text-text-muted [&_select]:min-h-11 [&_select]:bg-muted [&_select]:py-2 [&_select]:text-label-md";
@@ -95,7 +94,6 @@ function Meter({ value, tone }: { value: number; tone: "strong" | "primary" | "r
 export function TestHistorySection() {
   const router = useRouter();
   const { push } = useToast();
-  const sample = finalTestsPlaceholder;
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [tests, setTests] = useState<FinalTest[]>([]);
   const [filterId, setFilterId] = useState("");
@@ -243,16 +241,26 @@ export function TestHistorySection() {
     return <EmptyState title="No subjects" message="Create a subject before building a test." />;
   }
 
-  const featuredName = featured ? (names.get(featured.subject_id) ?? "Subject") : sample.examName;
+  const featuredName = featured ? (names.get(featured.subject_id) ?? "Subject") : null;
   const featuredMinutes = featured ? minutesOf(featured) : null;
   const featuredCount = featured ? questionCount(featured) : null;
-  const featuredFocus = featured ? configFlag(featured.config, "focus_mode") : true;
+  const featuredFocus = featured ? configFlag(featured.config, "focus_mode") : null;
   const featuredProgress =
-    testListOn && featured?.answered_count != null && featuredCount != null
+    featured && testListOn && featured.answered_count != null && featuredCount != null
       ? `Question ${featured.answered_count} of ${featuredCount}`
       : featured
         ? "Saved progress is on this test"
-        : sample.progress;
+        : null;
+  const heroSubjectName =
+    featured != null
+      ? names.get(featured.subject_id) ?? "Subject"
+      : upcoming?.subject_id
+        ? (names.get(upcoming.subject_id) ?? "Subject")
+        : null;
+  const nextFinalBar =
+    upcoming?.days_until != null && upcoming.days_until > 0
+      ? Math.max(0, Math.min(100, Math.round((1 - Math.min(upcoming.days_until, 90) / 90) * 100)))
+      : 0;
 
   function spentCopy(test: FinalTest): string {
     if (testListOn && test.time_taken_s != null) {
@@ -277,123 +285,122 @@ export function TestHistorySection() {
         </div>
       </header>
 
-      <Card className="relative overflow-hidden rounded-card border-0 p-lg shadow-md">
-        <div className="pointer-events-none absolute -right-16 -top-16 h-40 w-40 rounded-full bg-primary/15 blur-3xl" />
-        <div className="relative flex flex-col gap-lg">
-          <div className="flex flex-col justify-between gap-sm sm:flex-row sm:items-center">
-            <div className="flex items-center gap-sm">
-              <span className="inline-flex h-10 w-10 items-center justify-center rounded-md bg-muted text-secondary shadow-sm">
-                <Icon name="event_upcoming" size="md" />
-              </span>
-              <div>
-                <div className="flex flex-wrap items-center gap-sm">
-                  <span className="font-heading text-headline-sm text-foreground">{featuredName} Final</span>
-                  {featured ? (
-                    <Badge label={featured.status === "in_progress" ? "In progress" : "Draft"} tone="review" />
-                  ) : (
-                    <Badge
-                      label={
-                        upcoming == null
-                          ? sample.dueLabel
-                          : upcoming.exam_on
-                            ? `Exam ${upcoming.exam_on}`
-                            : "No exam date"
-                      }
-                      tone="review"
-                    />
-                  )}
-                </div>
-                <p className="mt-xs text-body-sm text-text-muted">
-                  {featured
-                    ? subjects.find((subject) => subject.id === featured.subject_id)?.description?.trim() ||
-                      sample.examDetail
-                    : sample.examDetail}
-                </p>
-              </div>
-            </div>
-            <span className="hidden items-center gap-xs text-label-sm text-text-muted sm:flex">
-              <Icon name="schedule" size="sm" />
-              {sample.schedule}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-sm min-[1004px]:grid-cols-4">
-            <div className="flex flex-col gap-xs rounded-md bg-muted p-md">
-              <span className="inline-flex items-center gap-xs text-label-sm uppercase tracking-wide text-text-muted">
-                <Icon name="timer" size="sm" />
-                Duration
-              </span>
-              <span className="font-heading text-headline-md text-foreground">
-                {featuredMinutes != null ? `${featuredMinutes} min` : sample.duration}
-              </span>
-              <span className="text-body-sm text-text-muted">{sample.durationDetail}</span>
-            </div>
-            <div className="flex flex-col gap-xs rounded-md bg-muted p-md">
-              <span className="inline-flex items-center gap-xs text-label-sm uppercase tracking-wide text-text-muted">
-                <Icon name="ballot" size="sm" />
-                Questions
-              </span>
-              <span className="font-heading text-headline-md text-foreground">
-                {featuredCount != null ? String(featuredCount) : sample.questions}
-              </span>
-              <span className="text-body-sm text-text-muted">{sample.questionsDetail}</span>
-            </div>
-            <div className="flex flex-col gap-xs rounded-md bg-muted p-md">
-              <span className="inline-flex items-center gap-xs text-label-sm uppercase tracking-wide text-text-muted">
-                <Icon name="trending_up" size="sm" />
-                Projected grade
-              </span>
-              <div className="flex items-baseline gap-sm">
-                <span className="font-heading text-headline-md text-status-strong">
-                  {upcoming ? `${upcoming.readiness}%` : sample.grade}
+      {featured ? (
+        <Card className="relative overflow-hidden rounded-card border-0 p-lg shadow-md">
+          <div className="pointer-events-none absolute -right-16 -top-16 h-40 w-40 rounded-full bg-primary/15 blur-3xl" />
+          <div className="relative flex flex-col gap-lg">
+            <div className="flex flex-col justify-between gap-sm sm:flex-row sm:items-center">
+              <div className="flex items-center gap-sm">
+                <span className="inline-flex h-10 w-10 items-center justify-center rounded-md bg-muted text-secondary shadow-sm">
+                  <Icon name="event_upcoming" size="md" />
                 </span>
-                <Badge label={upcoming?.band ?? sample.gradeTone} tone="strong" />
+                <div>
+                  <div className="flex flex-wrap items-center gap-sm">
+                    <span className="font-heading text-headline-sm text-foreground">{featuredName} test</span>
+                    <Badge label={featured.status === "in_progress" ? "In progress" : "Draft"} tone="review" />
+                  </div>
+                  <p className="mt-xs text-body-sm text-text-muted">
+                    {subjects.find((subject) => subject.id === featured.subject_id)?.description?.trim() ||
+                      "Continue your saved exam."}
+                  </p>
+                </div>
               </div>
-              <span className="text-body-sm text-text-muted">
-                {upcoming ? `Target ${upcoming.target}%` : sample.gradeDetail}
-              </span>
             </div>
-            <div className="flex flex-col gap-xs rounded-md bg-muted p-md">
-              <span className="inline-flex items-center gap-xs text-label-sm uppercase tracking-wide text-text-muted">
-                <Icon name="shield" size="sm" />
-                Mode
-              </span>
-              <span className="font-heading text-headline-md text-foreground">
-                {featured ? (featuredFocus ? "Focus mode" : "Open mode") : sample.mode}
-              </span>
-              <span className="text-body-sm text-text-muted">{sample.modeDetail}</span>
-            </div>
-          </div>
 
-          <div className="flex flex-col justify-between gap-sm sm:flex-row sm:items-center">
-            <span className="inline-flex items-center gap-xs text-body-sm text-text-muted">
-              <Icon name="bookmark" size="sm" />
-              {featured ? featuredProgress : sample.progress}
-            </span>
-            <div className="flex flex-wrap items-center gap-sm">
-              <Button
-                variant="secondary"
-                disabled={!featured}
-                title={featured ? undefined : "Coming soon"}
-                className="disabled:opacity-100"
-                onClick={() => featured && openTest(featured)}
-              >
-                <Icon name="fast_forward" size="sm" />
-                {featured ? "Resume saved test" : sample.resume}
-              </Button>
-              <Button
-                disabled={!featured || saving}
-                title={featured ? undefined : "Coming soon"}
-                className="disabled:opacity-100"
-                onClick={() => featured && openTest(featured)}
-              >
-                <Icon name="play_arrow" size="sm" />
-                Start final test
-              </Button>
+            <div className="grid grid-cols-2 gap-sm min-[1004px]:grid-cols-4">
+              <div className="flex flex-col gap-xs rounded-md bg-muted p-md">
+                <span className="inline-flex items-center gap-xs text-label-sm uppercase tracking-wide text-text-muted">
+                  <Icon name="timer" size="sm" />
+                  Duration
+                </span>
+                <span className="font-heading text-headline-md text-foreground">
+                  {featuredMinutes != null ? `${featuredMinutes} min` : "—"}
+                </span>
+              </div>
+              <div className="flex flex-col gap-xs rounded-md bg-muted p-md">
+                <span className="inline-flex items-center gap-xs text-label-sm uppercase tracking-wide text-text-muted">
+                  <Icon name="ballot" size="sm" />
+                  Questions
+                </span>
+                <span className="font-heading text-headline-md text-foreground">
+                  {featuredCount != null ? String(featuredCount) : "—"}
+                </span>
+              </div>
+              <div className="flex flex-col gap-xs rounded-md bg-muted p-md">
+                <span className="inline-flex items-center gap-xs text-label-sm uppercase tracking-wide text-text-muted">
+                  <Icon name="trending_up" size="sm" />
+                  Readiness
+                </span>
+                <div className="flex items-baseline gap-sm">
+                  <span className="font-heading text-headline-md text-status-strong">
+                    {upcoming ? `${upcoming.readiness}%` : "—"}
+                  </span>
+                  {upcoming ? <Badge label={upcoming.band} tone="strong" /> : null}
+                </div>
+                <span className="text-body-sm text-text-muted">
+                  {upcoming ? `Target ${upcoming.target}%` : "Set an exam date to track readiness."}
+                </span>
+              </div>
+              <div className="flex flex-col gap-xs rounded-md bg-muted p-md">
+                <span className="inline-flex items-center gap-xs text-label-sm uppercase tracking-wide text-text-muted">
+                  <Icon name="shield" size="sm" />
+                  Mode
+                </span>
+                <span className="font-heading text-headline-md text-foreground">
+                  {featuredFocus ? "Focus mode" : "Open mode"}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-col justify-between gap-sm sm:flex-row sm:items-center">
+              {featuredProgress ? (
+                <span className="inline-flex items-center gap-xs text-body-sm text-text-muted">
+                  <Icon name="bookmark" size="sm" />
+                  {featuredProgress}
+                </span>
+              ) : (
+                <span />
+              )}
+              <div className="flex flex-wrap items-center gap-sm">
+                <Button variant="secondary" onClick={() => openTest(featured)}>
+                  <Icon name="fast_forward" size="sm" />
+                  Resume saved test
+                </Button>
+                <Button disabled={saving} onClick={() => openTest(featured)}>
+                  <Icon name="play_arrow" size="sm" />
+                  Open test
+                </Button>
+              </div>
             </div>
           </div>
-        </div>
-      </Card>
+        </Card>
+      ) : tests.length === 0 && !upcoming ? (
+        <EmptyState title="No tests yet" message="Build a timed practice exam using the form below." />
+      ) : (
+        <Card className="relative overflow-hidden rounded-card border-0 p-lg shadow-md">
+          <div className="relative flex flex-col gap-sm">
+            <h2 className="font-heading text-headline-sm text-foreground">
+              {heroSubjectName ? `${heroSubjectName} final prep` : "Final test prep"}
+            </h2>
+            <p className="text-body-sm text-text-muted">
+              {upcoming?.exam_on
+                ? `Exam on ${upcoming.exam_on}. Build a practice test to prepare.`
+                : "No test in progress. Use the builder below to start one."}
+            </p>
+            {upcoming ? (
+              <div className="flex flex-wrap items-center gap-sm">
+                <Badge
+                  label={upcoming.exam_on ? `Exam ${upcoming.exam_on}` : "No exam date"}
+                  tone="review"
+                />
+                <span className="text-body-sm text-text-muted">
+                  Readiness {upcoming.readiness}% · target {upcoming.target}%
+                </span>
+              </div>
+            ) : null}
+          </div>
+        </Card>
+      )}
 
       <div className="grid grid-cols-1 gap-md sm:grid-cols-2 min-[1004px]:grid-cols-4">
         <Card className="flex flex-col justify-between rounded-card border-0 p-md shadow-md">
@@ -404,19 +411,20 @@ export function TestHistorySection() {
           <div className="mt-sm">
             <div className="flex items-baseline gap-sm">
               <span className="font-heading text-headline-lg text-foreground">
-                {upcoming ? `${upcoming.readiness}%` : sample.readiness}
+                {upcoming ? `${upcoming.readiness}%` : "—"}
               </span>
-              <span className="text-body-sm text-status-strong">
-                {upcoming
-                  ? `${upcoming.readiness_delta >= 0 ? "+" : ""}${upcoming.readiness_delta}`
-                  : sample.readinessDelta}
-              </span>
+              {upcoming ? (
+                <span className="text-body-sm text-status-strong">
+                  {upcoming.readiness_delta >= 0 ? "+" : ""}
+                  {upcoming.readiness_delta}
+                </span>
+              ) : null}
             </div>
             <p className="mt-xs text-body-sm text-text-muted">
-              {upcoming ? upcoming.band : sample.readinessDetail}
+              {upcoming ? upcoming.band : "Add an exam date in settings to track readiness."}
             </p>
           </div>
-          <Meter value={upcoming?.readiness ?? sample.readinessBar} tone="strong" />
+          <Meter value={upcoming?.readiness ?? 0} tone="strong" />
         </Card>
         <Card className="flex flex-col justify-between rounded-card border-0 p-md shadow-md">
           <div className="flex items-center justify-between text-label-sm uppercase tracking-wide text-text-muted">
@@ -442,19 +450,19 @@ export function TestHistorySection() {
           <div className="mt-sm">
             <div className="flex items-baseline gap-sm">
               <span className="font-heading text-headline-lg text-foreground">
-                {coverage ? `${coverage.covered_topics} of ${coverage.total_topics}` : sample.coverage}
+                {coverage ? `${coverage.covered_topics} of ${coverage.total_topics}` : "—"}
               </span>
-              <span className="text-body-sm text-primary">
-                {coverage ? "topics with cards" : sample.coverageDetail}
-              </span>
+              {coverage ? <span className="text-body-sm text-primary">topics with cards</span> : null}
             </div>
-            <p className="mt-xs text-body-sm text-text-muted">{sample.coverageNote}</p>
+            <p className="mt-xs text-body-sm text-text-muted">
+              {coverage ? "Syllabus topics with at least one study card." : "Select a subject to load syllabus coverage."}
+            </p>
           </div>
           <Meter
             value={
               coverage && coverage.total_topics > 0
                 ? Math.round((100 * coverage.covered_topics) / coverage.total_topics)
-                : sample.coverageBar
+                : 0
             }
             tone="primary"
           />
@@ -467,19 +475,17 @@ export function TestHistorySection() {
           <div className="mt-sm">
             <div className="flex items-baseline gap-sm">
               <span className="font-heading text-headline-lg text-status-review">
-                {upcoming == null ? sample.next : upcoming.days_until == null ? "—" : `${upcoming.days_until}d`}
+                {upcoming?.days_until == null ? "—" : `${upcoming.days_until}d`}
               </span>
-              <span className="text-body-sm text-text-muted">
-                {upcoming == null ? sample.nextDate : upcoming.exam_on ?? "No date"}
-              </span>
+              <span className="text-body-sm text-text-muted">{upcoming?.exam_on ?? "No date"}</span>
             </div>
             <p className="mt-xs text-body-sm text-text-muted">
-              {upcoming == null
-                ? sample.nextSubject
-                : subjects.find((subject) => subject.id === upcoming.subject_id)?.name ?? "No subject"}
+              {upcoming?.subject_id
+                ? (subjects.find((subject) => subject.id === upcoming.subject_id)?.name ?? "Subject")
+                : "No upcoming exam scheduled."}
             </p>
           </div>
-          <Meter value={sample.nextBar} tone="review" />
+          <Meter value={nextFinalBar} tone="review" />
         </Card>
       </div>
 

@@ -226,7 +226,7 @@ impl Store {
     pub async fn topic_facts(&self) -> Result<Vec<TopicFact>, StorageError> {
         let (clause, values) = user_clause();
         let sql = format!(
-            "SELECT t.id, s.subject_id, t.title, t.parent_id, t.position, t.is_core FROM topics t JOIN sources s ON s.id = t.source_id WHERE t.deleted_at IS NULL AND s.deleted_at IS NULL AND t.{clause} ORDER BY CASE WHEN t.parent_id IS NULL THEN 0 ELSE 1 END, t.position, t.id"
+            "SELECT t.id, s.subject_id, t.title, t.parent_id, t.position, t.is_core FROM topics t JOIN sources s ON s.id = t.source_id WHERE t.deleted_at IS NULL AND s.deleted_at IS NULL AND t.include_in_study = 1 AND t.{clause} ORDER BY CASE WHEN t.parent_id IS NULL THEN 0 ELSE 1 END, t.position, t.id"
         );
         let rows = self
             .db

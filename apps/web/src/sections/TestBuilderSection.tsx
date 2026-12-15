@@ -83,7 +83,7 @@ export function TestBuilderSection() {
       setTopicId("");
       return;
     }
-    listTopics(sourceId).then((topics) =>
+    listTopics(sourceId, true).then((topics) =>
       setTopicOptions(topics.map((t) => ({ value: t.id, label: t.title }))),
     );
   }, [sourceId]);

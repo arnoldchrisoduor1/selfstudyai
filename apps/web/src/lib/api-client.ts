@@ -209,6 +209,8 @@ export interface Topic {
   title: string;
   position: number;
   is_core: boolean;
+  role: string;
+  include_in_study: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -223,6 +225,47 @@ export interface Chunk {
   page_ref: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface ChunkAnchor {
+  source_id: string;
+  source_title: string;
+  topic_title: string;
+  page_start: number | null;
+  page_end: number | null;
+  page_ref: string | null;
+}
+
+export function getChunkAnchor(chunkId: string): Promise<ChunkAnchor> {
+  return apiGet<ChunkAnchor>(`/chunks/${encodeURIComponent(chunkId)}/anchor`);
+}
+
+export function sourcePagePath(sourceId: string, page: number): string {
+  return `/sources/${encodeURIComponent(sourceId)}/pages/${page}`;
+}
+
+/** Authenticated page image as a blob object URL (revoke when done). */
+export async function fetchSourcePageObjectUrl(sourceId: string, page: number): Promise<string> {
+  const path = sourcePagePath(sourceId, page);
+  const started = performance.now();
+  const response = await fetch(`${apiBase()}${path}`, {
+    method: "GET",
+    credentials: "include",
+    headers: { Accept: "image/png", ...clientHeaders() },
+  });
+  const requestId = response.headers.get("x-request-id");
+  if (!response.ok) {
+    logger.error("api", "api request failed", {
+      method: "GET",
+      path,
+      status: response.status,
+      requestId,
+      durationMs: Math.round(performance.now() - started),
+    });
+    throw new ApiError(response.status, "GET", path, requestId);
+  }
+  const blob = await response.blob();
+  return URL.createObjectURL(blob);
 }
 
 export interface SearchHit {
@@ -333,8 +376,12 @@ export function reembedSource(id: string): Promise<Source> {
   return apiSend("POST", `/sources/${id}/reembed`);
 }
 
-export function listTopics(sourceId: string): Promise<Topic[]> {
-  return apiGet(`/topics?source_id=${encodeURIComponent(sourceId)}`);
+export function listTopics(sourceId: string, studyOnly = false): Promise<Topic[]> {
+  const params = new URLSearchParams({ source_id: sourceId });
+  if (studyOnly) {
+    params.set("study_only", "true");
+  }
+  return apiGet(`/topics?${params.toString()}`);
 }
 
 export function updateTopic(
@@ -1086,6 +1133,7 @@ export function updateLearningSettings(
 export interface TutorOutlineStep {
   id: string;
   index: number;
+  title: string;
   provenance: "from_source" | "supplemented";
 }
 
@@ -1113,6 +1161,9 @@ export interface TutorSessionView {
   phase: "teaching" | "pending_check" | "gate_passed" | "gate_failed" | "topic_done";
   subject_id: string;
   topic_id: string;
+  topic_title: string;
+  model_mode: string;
+  ai_available: boolean;
   run_id: string;
   needs_review: boolean;
   credit_blocked: boolean;
@@ -1142,8 +1193,11 @@ export interface TutorSessionSummary {
   id: string;
   subject_id: string;
   topic_id: string;
+  topic_title: string;
   run_id: string;
   step: number;
+  outline_step: number;
+  outline_total: number;
   ended_at: string | null;
   credit_blocked: boolean;
   last_activity_at: string;

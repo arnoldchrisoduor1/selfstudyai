@@ -21,6 +21,7 @@ import {
   getDueQueue,
   getRetention,
   getSessionRecommendation,
+  getSyllabus,
   getUpcomingTest,
   listFinishedSessions,
   listFlags,
@@ -31,16 +32,18 @@ import {
   listTopics,
   retakeSession,
   type FinishedQuizRow,
+  type Question,
   type RetentionReport,
   type SessionRecommendation,
   type Source,
   type StudySession,
   type Subject,
+  type Topic,
   type UpcomingTest,
 } from "@/lib/api-client";
+import { QuizTopicScopePicker } from "@/components/QuizTopicScopePicker";
 import { setActiveSessionId } from "@/lib/active-session";
 import { basePath } from "@/lib/nav";
-import { quizzesPlaceholder } from "@/lib/placeholders/quizzes";
 
 const fieldClass =
   "[&_label]:gap-xs [&_label>span]:text-label-sm [&_label>span]:uppercase [&_label>span]:tracking-wide [&_label>span]:text-text-muted [&_select]:min-h-11 [&_select]:bg-muted [&_select]:py-2 [&_select]:text-label-md";
@@ -79,7 +82,6 @@ function formatWhen(value: string | null): string {
 export function QuizzesSection() {
   const router = useRouter();
   const { push } = useToast();
-  const sample = quizzesPlaceholder;
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
   const [sessions, setSessions] = useState<StudySession[]>([]);
@@ -105,6 +107,15 @@ export function QuizzesSection() {
   const [finishedOffset, setFinishedOffset] = useState(0);
   const [finishedHasMore, setFinishedHasMore] = useState(false);
   const [resultFilter, setResultFilter] = useState(0);
+  const [finishedCounts, setFinishedCounts] = useState<{ all: number; passed: number; failed: number } | null>(
+    null,
+  );
+  const [scopeTopics, setScopeTopics] = useState<Topic[]>([]);
+  const [selectedTopicIds, setSelectedTopicIds] = useState<string[]>([]);
+  const [subjectQuestions, setSubjectQuestions] = useState<Question[]>([]);
+  const [syllabusMastery, setSyllabusMastery] = useState<Map<string, { card_count: number; mastery_pct: number; status: string }>>(
+    () => new Map(),
+  );
   const finishedPageSize = 4;
 
   useEffect(() => {
@@ -139,7 +150,7 @@ export function QuizzesSection() {
             const source = sourceList.find((row) => row.subject_id === subject.id);
             if (!source) return [subject.id, [] as string[]] as const;
             try {
-              const topics = await listTopics(source.id);
+              const topics = await listTopics(source.id, true);
               return [subject.id, topics.map((topic) => topic.title)] as const;
             } catch {
               return [subject.id, [] as string[]] as const;
@@ -157,8 +168,81 @@ export function QuizzesSection() {
       .catch(() => setQuizOn(false));
   }, []);
 
+  useEffect(() => {
+    if (!router.isReady || status !== "ready") return;
+    const fromSubject = typeof router.query.subject_id === "string" ? router.query.subject_id : "";
+    const fromTopic = typeof router.query.topic_id === "string" ? router.query.topic_id : "";
+    if (fromSubject && subjects.some((row) => row.id === fromSubject)) {
+      setSubjectId(fromSubject);
+    }
+    if (fromTopic) {
+      setSelectedTopicIds([fromTopic]);
+    }
+  }, [router.isReady, router.query.subject_id, router.query.topic_id, status, subjects]);
+
   const names = useMemo(() => new Map(subjects.map((subject) => [subject.id, subject.name])), [subjects]);
-  const subjectSources = sources.filter((source) => source.subject_id === subjectId);
+  const subjectSources = useMemo(
+    () => sources.filter((source) => source.subject_id === subjectId),
+    [sources, subjectId],
+  );
+
+  useEffect(() => {
+    if (!subjectId) {
+      setScopeTopics([]);
+      setSelectedTopicIds([]);
+      setSubjectQuestions([]);
+      setSyllabusMastery(new Map());
+      return;
+    }
+    setSelectedTopicIds([]);
+    let live = true;
+    const scopedSources = subjectSources.length
+      ? sourceId
+        ? subjectSources.filter((source) => source.id === sourceId)
+        : subjectSources
+      : [];
+    Promise.all([
+      scopedSources.length
+        ? Promise.all(scopedSources.map((source) => listTopics(source.id))).then((groups) => groups.flat())
+        : Promise.resolve([] as Topic[]),
+      listQuestions({ subject_id: subjectId, status: "active" }),
+      getSyllabus(subjectId).catch(() => null),
+    ])
+      .then(([topics, questions, syllabus]) => {
+        if (!live) return;
+        setScopeTopics(topics);
+        setSubjectQuestions(questions);
+        const mastery = new Map<string, { card_count: number; mastery_pct: number; status: string }>();
+        syllabus?.modules.forEach((module) => {
+          mastery.set(module.id, {
+            card_count: module.card_count,
+            mastery_pct: module.mastery_pct,
+            status: module.status,
+          });
+        });
+        setSyllabusMastery(mastery);
+      })
+      .catch(() => {
+        if (live) {
+          setScopeTopics([]);
+          setSubjectQuestions([]);
+          setSyllabusMastery(new Map());
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [subjectId, sourceId, subjectSources]);
+
+  const bankCountByTopicId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const question of subjectQuestions) {
+      if (!question.topic_id) continue;
+      counts.set(question.topic_id, (counts.get(question.topic_id) ?? 0) + 1);
+    }
+    return counts;
+  }, [subjectQuestions]);
+
   const openSession = useMemo(
     () => [...sessions].sort((a, b) => b.started_at.localeCompare(a.started_at))[0] ?? null,
     [sessions],
@@ -189,6 +273,32 @@ export function QuizzesSection() {
   }, [quizOn, recommended]);
 
   useEffect(() => {
+    if (!quizOn) {
+      setFinishedCounts(null);
+      return;
+    }
+    let live = true;
+    void (async () => {
+      const rows: FinishedQuizRow[] = [];
+      let offset = 0;
+      for (;;) {
+        const page = await listFinishedSessions({ limit: 100, offset });
+        rows.push(...page.items);
+        if (!page.has_more) break;
+        offset += page.limit;
+      }
+      if (!live) return;
+      const passed = rows.filter((row) => row.passed).length;
+      setFinishedCounts({ all: rows.length, passed, failed: rows.length - passed });
+    })().catch(() => {
+      if (live) setFinishedCounts({ all: 0, passed: 0, failed: 0 });
+    });
+    return () => {
+      live = false;
+    };
+  }, [quizOn]);
+
+  useEffect(() => {
     if (!quizOn) return;
     let live = true;
     const pass = resultFilter === 1 ? true : resultFilter === 2 ? false : undefined;
@@ -208,12 +318,39 @@ export function QuizzesSection() {
 
   const burst = countChoice === "custom" ? Number(customCount) || 10 : Number(countChoice) || 10;
   const estimatedMinutes = minutesFor(burst);
+  const scopeSummary = useMemo(() => {
+    const topicScope = selectedTopicIds.length
+      ? selectedTopicIds
+      : scopeTopics.filter((topic) => topic.include_in_study !== false).map((topic) => topic.id);
+    let bank = 0;
+    for (const id of topicScope) bank += bankCountByTopicId.get(id) ?? 0;
+    const topicLabel = selectedTopicIds.length ? selectedTopicIds.length : topicScope.length;
+    const mcqCount = mcqKind && writtenKind ? Math.round(burst * 0.6) : mcqKind ? burst : 0;
+    const writtenCount = mcqKind && writtenKind ? burst - mcqCount : writtenKind ? burst : 0;
+    const shortfall = Math.max(0, burst - bank);
+    return { topicLabel, bank, mcqCount, writtenCount, shortfall };
+  }, [selectedTopicIds, scopeTopics, bankCountByTopicId, burst, mcqKind, writtenKind]);
   const bannerPercent =
-    quizOn && openSession?.answered_count != null && openSession.quiz_length
+    openSession?.answered_count != null && openSession.quiz_length
       ? Math.round((openSession.answered_count / Math.max(1, openSession.quiz_length)) * 100)
-      : sample.bannerPercent;
+      : null;
 
-  async function start(next: { subjectId: string; sourceId?: string; mode: string; burst: number }) {
+  const resultFilters = useMemo(() => {
+    const counts = finishedCounts ?? { all: 0, passed: 0, failed: 0 };
+    return [
+      { label: `All (${counts.all})`, pass: undefined as boolean | undefined },
+      { label: `Passed (${counts.passed})`, pass: true as boolean | undefined },
+      { label: `Needs retry (${counts.failed})`, pass: false as boolean | undefined },
+    ];
+  }, [finishedCounts]);
+
+  async function start(next: {
+    subjectId: string;
+    sourceId?: string;
+    mode: string;
+    burst: number;
+    topicIds?: string[];
+  }) {
     if (!next.subjectId) return;
     if (quizOn && !mcqKind && !writtenKind) {
       push("Select at least one question type", "warning");
@@ -223,7 +360,10 @@ export function QuizzesSection() {
     try {
       const session = await createSession({
         subject_id: next.subjectId,
-        scope: { source_ids: next.sourceId ? [next.sourceId] : [], topic_ids: [] },
+        scope: {
+          source_ids: next.sourceId ? [next.sourceId] : [],
+          topic_ids: next.topicIds ?? selectedTopicIds,
+        },
         grounding_mode: grounding,
         burst_size: next.burst,
         mode: next.mode,
@@ -284,10 +424,9 @@ export function QuizzesSection() {
             <div>
               <div className="flex items-center gap-sm">
                 <span className="font-heading text-headline-sm text-foreground">{goldCount ?? 0}</span>
-                <Badge
-                  label={retentionReport ? `${Math.round(retentionReport.retention * 100)}% retained` : sample.retention}
-                  tone="review"
-                />
+                {retentionReport ? (
+                  <Badge label={`${Math.round(retentionReport.retention * 100)}% retained`} tone="review" />
+                ) : null}
               </div>
               <p className="text-label-sm text-text-muted">Mastered concepts · High-yield retained</p>
             </div>
@@ -299,12 +438,14 @@ export function QuizzesSection() {
             <div>
               <div className="flex items-center gap-sm">
                 <span className="font-heading text-headline-sm text-foreground">
-                  {upcoming ? `${upcoming.readiness}%` : sample.readiness}
+                  {upcoming ? `${upcoming.readiness}%` : "—"}
                 </span>
-                <Badge label={upcoming?.band ?? sample.readinessBadge} tone="stable" />
+                {upcoming ? <Badge label={upcoming.band} tone="stable" /> : null}
               </div>
               <p className="text-label-sm text-text-muted">
-                {upcoming ? `Target ${upcoming.target}% · ${upcoming.readiness_delta >= 0 ? "+" : ""}${upcoming.readiness_delta}` : sample.readinessDetail}
+                {upcoming
+                  ? `Target ${upcoming.target}% · ${upcoming.readiness_delta >= 0 ? "+" : ""}${upcoming.readiness_delta}`
+                  : "Set an exam date in settings to track readiness."}
               </p>
             </div>
           </Card>
@@ -319,19 +460,19 @@ export function QuizzesSection() {
           <div className="min-w-0 flex-1">
             <p className="truncate text-label-md font-semibold text-foreground">
               {openSession
-                ? quizOn && openSession.answered_count != null && openSession.quiz_length
+                ? openSession.answered_count != null && openSession.quiz_length
                   ? `${names.get(openSession.subject_id) ?? "Subject"} quiz · ${openSession.answered_count} of ${openSession.quiz_length} answered`
                   : `${names.get(openSession.subject_id) ?? "Subject"} quiz · burst ${openSession.burst_size}`
-                : sample.bannerTitle}
+                : "No quiz in progress"}
             </p>
             {openSession ? (
-              quizOn && openSession.answered_count != null && openSession.quiz_length ? (
+              bannerPercent != null ? (
                 <ProgressBar value={bannerPercent} label={`${bannerPercent}% complete`} />
               ) : (
                 <p className="text-body-sm text-text-muted">In progress</p>
               )
             ) : (
-              <ProgressBar value={sample.bannerPercent} label={`${sample.bannerPercent}% complete`} />
+              <p className="text-body-sm text-text-muted">Start or resume a quiz from below.</p>
             )}
           </div>
         </div>
@@ -354,42 +495,79 @@ export function QuizzesSection() {
           <div>
             <h2 className="font-heading text-body-lg font-semibold text-foreground">Create a quiz</h2>
             <p className="text-label-sm text-text-muted">
-              Generate targeted practice questions directly from your synced notebooks.
+              Generate targeted practice questions from your notes and sources.
             </p>
           </div>
         </div>
-        <div className="grid grid-cols-1 gap-md md:grid-cols-3">
-          <div className={fieldClass}>
-            <Select
-              label="Subject / Topic"
-              value={subjectId}
-              onChange={(event) => {
-                setSubjectId(event.target.value);
-                setSourceId("");
-              }}
-              options={subjects.map((subject) => ({ value: subject.id, label: subject.name }))}
-            />
-          </div>
-          <SegmentedControl
-            label="Source"
-            value={grounding}
-            onChange={setGrounding}
-            options={[
-              { value: "notes", label: "My notes" },
-              { value: "online", label: "Online material" },
-            ]}
-          />
-          <div className={fieldClass}>
-            <Select
-              label="Material"
-              value={sourceId}
-              onChange={(event) => setSourceId(event.target.value)}
+        <div className="grid grid-cols-1 gap-md lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+          <div className="flex flex-col gap-md">
+            <div className="grid grid-cols-1 gap-md sm:grid-cols-2">
+              <div className={fieldClass}>
+                <Select
+                  label="Subject"
+                  value={subjectId}
+                  onChange={(event) => {
+                    setSubjectId(event.target.value);
+                    setSourceId("");
+                  }}
+                  options={subjects.map((subject) => ({ value: subject.id, label: subject.name }))}
+                />
+              </div>
+              <div className={fieldClass}>
+                <Select
+                  label="Material"
+                  value={sourceId}
+                  onChange={(event) => setSourceId(event.target.value)}
+                  options={[
+                    { value: "", label: "All sources" },
+                    ...subjectSources.map((source) => ({ value: source.id, label: source.title })),
+                  ]}
+                />
+              </div>
+            </div>
+            <SegmentedControl
+              label="Source"
+              value={grounding}
+              onChange={setGrounding}
               options={[
-                { value: "", label: "All sources" },
-                ...subjectSources.map((source) => ({ value: source.id, label: source.title })),
+                { value: "notes", label: "My notes" },
+                { value: "online", label: "Online material" },
               ]}
             />
+            <QuizTopicScopePicker
+              topics={scopeTopics}
+              selectedIds={selectedTopicIds}
+              onSelectedIdsChange={setSelectedTopicIds}
+              masteryByTopicId={syllabusMastery}
+              bankCountByTopicId={bankCountByTopicId}
+              data-testid="quiz-topic-scope"
+            />
           </div>
+          <Card className="flex h-fit flex-col gap-sm border-border bg-muted/20 p-md">
+            <h3 className="font-heading text-label-md font-semibold uppercase tracking-wide text-text-muted">
+              Summary
+            </h3>
+            <p className="text-body-md text-foreground">
+              {scopeSummary.topicLabel} topic{scopeSummary.topicLabel === 1 ? "" : "s"} ·{" "}
+              {scopeSummary.bank} question{scopeSummary.bank === 1 ? "" : "s"} in bank
+            </p>
+            <p className="text-body-sm text-text-muted">
+              {burst} questions · ~{estimatedMinutes} min
+            </p>
+            {quizOn && (mcqKind || writtenKind) ? (
+              <p className="text-body-sm text-text-muted">
+                {scopeSummary.mcqCount > 0 ? `${scopeSummary.mcqCount} MCQ` : ""}
+                {scopeSummary.mcqCount > 0 && scopeSummary.writtenCount > 0 ? " · " : ""}
+                {scopeSummary.writtenCount > 0 ? `${scopeSummary.writtenCount} written` : ""}
+              </p>
+            ) : null}
+            {scopeSummary.shortfall > 0 ? (
+              <p className="text-body-sm text-status-review">
+                Up to {scopeSummary.shortfall} new question
+                {scopeSummary.shortfall === 1 ? "" : "s"} may be generated at start.
+              </p>
+            ) : null}
+          </Card>
         </div>
         <div className="grid grid-cols-1 gap-md sm:grid-cols-2 lg:grid-cols-4">
           <div className="flex flex-col gap-xs">
@@ -455,7 +633,7 @@ export function QuizzesSection() {
             ]}
           />
           <Slider
-            label={sample.application}
+            label={`Application mix (${applicationPct}%)`}
             min={0}
             max={50}
             value={applicationPct}
@@ -474,9 +652,6 @@ export function QuizzesSection() {
             minutes
           </span>
           <div className="flex flex-wrap items-center gap-sm">
-            <Button variant="quiet" disabled title="Coming soon" className="disabled:opacity-100">
-              Customize
-            </Button>
             <Button
               disabled={starting}
               onClick={() =>
@@ -498,8 +673,8 @@ export function QuizzesSection() {
       <div className="flex flex-col gap-sm">
         <div className="flex flex-col justify-between gap-sm sm:flex-row sm:items-center">
           <div className="flex flex-wrap items-center gap-sm">
-            <h2 className="font-heading text-headline-sm text-foreground">Recommended For Today</h2>
-            <Badge label="Due for review" tone="weak" />
+            <h2 className="font-heading text-headline-sm text-foreground">Recommended for today</h2>
+            <Badge label="Practice" tone="stable" />
           </div>
           <span className="text-body-sm text-text-muted">{recommended.length} quizzes ready for practice</span>
         </div>
@@ -507,7 +682,7 @@ export function QuizzesSection() {
           {recommended.map((subject, index) => {
             const due = dueBySubject[subject.id] ?? 0;
             const topics = topicsBySubject[subject.id] ?? [];
-            const lines = topics.length ? topics.slice(0, 2) : sample.weak[index] ?? [];
+            const lines = topics.slice(0, 2);
             return (
               <Card key={subject.id} className="flex flex-col justify-between gap-md p-md">
                 <div className="flex flex-col gap-sm">
@@ -519,19 +694,21 @@ export function QuizzesSection() {
                   <p className="text-body-sm text-text-muted">
                     {due} due · ~{minutesFor(due || 10)} min · {due > 0 ? "due now" : "nothing due"}
                   </p>
-                  <div className="grid grid-cols-1 gap-xs">
-                    {lines.map((line) => (
-                      <span key={line} className="inline-flex items-center gap-xs text-body-sm text-text-muted">
-                        <Icon name={topics.length ? "menu_book" : "warning"} size="sm" />
-                        {line}
-                      </span>
-                    ))}
-                  </div>
+                  {lines.length ? (
+                    <div className="grid grid-cols-1 gap-xs">
+                      {lines.map((line) => (
+                        <span key={line} className="inline-flex items-center gap-xs text-body-sm text-text-muted">
+                          <Icon name="menu_book" size="sm" />
+                          {line}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                   <p className="text-label-md text-foreground">
                     Last score{" "}
                     {quizOn && recommendations[subject.id]?.last_score != null
-                      ? formatQuizScore(recommendations[subject.id].last_score).label
-                      : sample.scores[index] ?? "—"}
+                      ? formatQuizScore(recommendations[subject.id].last_score!).label
+                      : "—"}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-sm">
@@ -568,10 +745,10 @@ export function QuizzesSection() {
             </p>
           </div>
           <div className="flex flex-wrap gap-xs">
-            {sample.filters.map((label, index) => (
+            {resultFilters.map((filter, index) => (
               <FilterChip
-                key={label}
-                label={label}
+                key={filter.label}
+                label={quizOn ? filter.label : ["All", "Passed", "Needs retry"][index]}
                 selected={index === resultFilter}
                 disabled={!quizOn && index > 0}
                 title={quizOn || index === 0 ? undefined : "Coming soon"}
@@ -586,9 +763,15 @@ export function QuizzesSection() {
           </div>
         </div>
         <Card className="flex flex-col gap-sm p-md">
-          {(quizOn ? finished : sample.results).map((row) => {
-            if (quizOn) {
-              const live = row as FinishedQuizRow;
+          {!quizOn ? (
+            <EmptyState
+              title="Quiz history unavailable"
+              message="Finished quiz results appear here when quiz sessions are enabled."
+            />
+          ) : finished.length === 0 ? (
+            <EmptyState title="No quiz results yet" message="Complete a quiz to see scores and retakes here." />
+          ) : (
+            finished.map((live) => {
               const score = formatQuizScore(live.score);
               return (
                 <div
@@ -616,65 +799,34 @@ export function QuizzesSection() {
                   </div>
                 </div>
               );
-            }
-            const sampleRow = row as (typeof sample.results)[number];
-            return (
-              <div
-                key={sampleRow.title}
-                className="grid grid-cols-1 items-center gap-sm rounded-md bg-muted/40 p-md lg:grid-cols-[minmax(0,1.5fr)_7.5rem_6.5rem_8.5rem_7.5rem_8rem_auto]"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-label-md font-semibold text-foreground">{sampleRow.title}</p>
-                  <p className="mt-xs truncate text-body-sm text-text-muted">{sampleRow.subject}</p>
-                </div>
-                <span className="truncate text-body-sm text-text-muted">{sampleRow.when}</span>
-                <span className="truncate text-body-sm text-text-muted">{sampleRow.questions}</span>
-                <span className="truncate text-body-sm text-text-muted">{sampleRow.time}</span>
-                <Badge label={sampleRow.score} tone={sampleRow.tone} />
-                <span className="truncate text-body-sm text-text-muted">{sampleRow.concept}</span>
-                <div className="flex gap-xs">
-                  <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
-                    Review
-                  </Button>
-                  <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
-                    Retake
-                  </Button>
-                </div>
+            })
+          )}
+          {quizOn && finished.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-sm pt-sm">
+              <span className="text-body-sm text-text-muted">Showing {finished.length} recorded assessments</span>
+              <div className="flex items-center gap-xs">
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  disabled={finishedOffset === 0}
+                  onClick={() => setFinishedOffset((value) => Math.max(0, value - finishedPageSize))}
+                >
+                  <Icon name="chevron_left" size="sm" />
+                </Button>
+                <span className="text-label-md text-text-muted">
+                  Page {Math.floor(finishedOffset / finishedPageSize) + 1}
+                </span>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  disabled={!finishedHasMore}
+                  onClick={() => setFinishedOffset((value) => value + finishedPageSize)}
+                >
+                  <Icon name="chevron_right" size="sm" />
+                </Button>
               </div>
-            );
-          })}
-          <div className="flex flex-wrap items-center justify-between gap-sm pt-sm">
-            <span className="text-body-sm text-text-muted">
-              {quizOn
-                ? `Showing ${finished.length} recorded assessments`
-                : sample.showing}
-            </span>
-            <div className="flex items-center gap-xs">
-              <Button
-                variant="quiet"
-                size="sm"
-                disabled={!quizOn || finishedOffset === 0}
-                title={quizOn ? undefined : "Coming soon"}
-                className={quizOn ? "" : "disabled:opacity-100"}
-                onClick={() => setFinishedOffset((value) => Math.max(0, value - finishedPageSize))}
-              >
-                <Icon name="chevron_left" size="sm" />
-              </Button>
-              <span className="text-label-md text-text-muted">
-                {quizOn ? `Page ${Math.floor(finishedOffset / finishedPageSize) + 1}` : sample.page}
-              </span>
-              <Button
-                variant="quiet"
-                size="sm"
-                disabled={!quizOn || !finishedHasMore}
-                title={quizOn ? undefined : "Coming soon"}
-                className={quizOn ? "" : "disabled:opacity-100"}
-                onClick={() => setFinishedOffset((value) => value + finishedPageSize)}
-              >
-                <Icon name="chevron_right" size="sm" />
-              </Button>
             </div>
-          </div>
+          ) : null}
         </Card>
       </div>
     </section>

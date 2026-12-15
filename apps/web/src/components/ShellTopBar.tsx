@@ -13,7 +13,11 @@ import { getActiveSessionId } from "@/lib/active-session";
 import { getCreditsBalance } from "@/lib/api-client";
 import { basePath } from "@/lib/nav";
 
-export function ShellTopBar() {
+export interface ShellTopBarProps {
+  dueToday?: number | null;
+}
+
+export function ShellTopBar({ dueToday = null }: ShellTopBarProps) {
   const router = useRouter();
   const { me, signedIn } = useAuth();
   const { displayState, message, syncNow, refreshStatus } = useSync(signedIn);
@@ -58,6 +62,7 @@ export function ShellTopBar() {
   const studyHref = activeSessionId
     ? `${basePath}/study/session/?id=${activeSessionId}`
     : `${basePath}/study/`;
+  const startReviewBlocked = !activeSessionId && dueToday === 0;
 
   function submitSearch(event: FormEvent) {
     event.preventDefault();
@@ -141,7 +146,12 @@ export function ShellTopBar() {
               {me.user.email}
             </span>
           ) : null}
-          <Button data-testid="header-study-cta" onClick={() => router.push(studyHref)}>
+          <Button
+            data-testid="header-study-cta"
+            disabled={startReviewBlocked}
+            title={startReviewBlocked ? "Nothing due" : undefined}
+            onClick={() => router.push(studyHref)}
+          >
             <Icon name="play_arrow" size="sm" />
             <span className="hidden sm:inline">{studyLabel}</span>
           </Button>

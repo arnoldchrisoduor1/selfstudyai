@@ -385,7 +385,12 @@ async fn load_chunk_contexts(
     };
 
     for source_id in source_ids {
-        let topics = store.list_topics(&source_id).await?;
+        let topics = store.list_topics(&source_id, false).await?;
+        let study_topic_ids: std::collections::HashSet<_> = topics
+            .iter()
+            .filter(|t| t.include_in_study)
+            .map(|t| t.id.as_str())
+            .collect();
         let chunks = if scope.topic_ids.is_empty() {
             store.list_chunks(&source_id, None).await?
         } else {
@@ -396,6 +401,9 @@ async fn load_chunk_contexts(
             collected
         };
         for chunk in chunks {
+            if !study_topic_ids.contains(chunk.topic_id.as_str()) {
+                continue;
+            }
             let is_core = topics
                 .iter()
                 .find(|t| t.id == chunk.topic_id)

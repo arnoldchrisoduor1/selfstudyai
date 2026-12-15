@@ -1,3 +1,4 @@
+use crate::text_normalize::repair_hyphenation_linebreaks;
 use crate::types::{ChunkDraft, ParsedDocument};
 
 /// Rough whitespace token estimate.
@@ -44,7 +45,8 @@ fn chunk_section_text(
     start_position: i32,
     page_ref: &Option<String>,
 ) -> Vec<ChunkDraft> {
-    let trimmed = text.trim();
+    let normalized = repair_hyphenation_linebreaks(text);
+    let trimmed = normalized.trim();
     if trimmed.is_empty() {
         return vec![];
     }
@@ -179,14 +181,14 @@ mod tests {
         let text = format!("{s1}. {s2}.");
         let doc = ParsedDocument {
             title: "t".into(),
-            topics: vec![ParsedTopic {
-                title: "T".into(),
-                parent_index: None,
-                sections: vec![ParsedSection {
+            topics: {
+                let mut topic = ParsedTopic::new("T".into(), None);
+                topic.sections.push(ParsedSection {
                     text,
                     page_ref: None,
-                }],
-            }],
+                });
+                vec![topic]
+            },
         };
         let chunks = chunk_document(&doc, 200, 20);
         assert!(chunks.len() >= 2);
@@ -202,14 +204,14 @@ mod tests {
             .join(" ");
         let doc = ParsedDocument {
             title: "t".into(),
-            topics: vec![ParsedTopic {
-                title: "T".into(),
-                parent_index: None,
-                sections: vec![ParsedSection {
+            topics: {
+                let mut topic = ParsedTopic::new("T".into(), None);
+                topic.sections.push(ParsedSection {
                     text: words,
                     page_ref: None,
-                }],
-            }],
+                });
+                vec![topic]
+            },
         };
         let chunks = chunk_document(&doc, 100, 30);
         assert!(chunks.len() > 1);

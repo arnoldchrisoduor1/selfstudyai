@@ -1,9 +1,8 @@
-use std::path::Path;
-
 use ai::{build_provider, ProviderConfig, ProviderKind};
 use storage::{
-    AiProviderRepository, AiProviderSecret, ChunkRepository, NewChunkRow, NewTopicRow,
-    QuestionRepository, SettingRepository, SourceRepository, Store,
+    source_upload_key, AiProviderRepository, AiProviderSecret, BlobStore,
+    ChunkRepository, NewChunkRow, NewTopicRow, QuestionRepository, SettingRepository,
+    SourceRepository, Store,
 };
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -167,11 +166,14 @@ fn stage_index(name: &str) -> usize {
 pub fn spawn_resume(state: AppState, source_id: String, file_name: String, start_at: String) {
     let user_id = storage::tenant_user_id();
     tokio::spawn(async move {
-        let path = state
-            .files_dir
-            .join(&source_id)
-            .join(sanitize_file_name(&file_name));
-        let bytes = tokio::fs::read(&path).await.unwrap_or_default();
+        let key = source_upload_key(&source_id, &file_name);
+        let bytes = state
+            .blob
+            .get(&key)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         storage::with_tenant_user(user_id, async move {
             if let Err(err) = run_ingest(state, &source_id, &bytes, &file_name, None, &start_at).await {
                 tracing::error!(source_id = %source_id, error = %err, "ingest retry failed");
@@ -206,7 +208,7 @@ async fn run_ingest(
 
     if start <= stage_index("upload") {
         begin_stage(&state, source_id, "upload").await?;
-        if let Err(err) = persist_file(&state.files_dir, source_id, file_name, bytes).await {
+        if let Err(err) = persist_file(&state.blob, source_id, file_name, bytes).await {
             fail_stage(&state, source_id, "upload", &err, job_id).await;
             return Err(err);
         }
@@ -227,8 +229,7 @@ async fn run_ingest(
     };
     let saved = state
         .files_dir
-        .join(source_id)
-        .join(sanitize_file_name(file_name));
+        .join(source_upload_key(source_id, file_name));
     let read_started = std::time::Instant::now();
     let pipeline = match parse_source(bytes, file_name, stages_on, ocr, &saved).await {
         Ok(result) => result,
@@ -259,11 +260,13 @@ async fn run_ingest(
         .topics
         .iter()
         .enumerate()
-        .map(|(position, (title, parent, is_core))| NewTopicRow {
-            title: title.clone(),
-            parent_temp_index: *parent,
+        .map(|(position, row)| NewTopicRow {
+            title: row.title.clone(),
+            parent_temp_index: row.parent_index,
             position: position as i32,
-            is_core: *is_core,
+            is_core: row.is_core,
+            role: row.role,
+            include_in_study: row.include_in_study,
         })
         .collect();
     let chunks: Vec<NewChunkRow> = pipeline
@@ -539,30 +542,15 @@ async fn generate_questions(state: &AppState, source_id: &str) -> Result<(), Str
 }
 
 async fn persist_file(
-    files_dir: &Path,
+    blob: &dyn BlobStore,
     source_id: &str,
     file_name: &str,
     bytes: &[u8],
 ) -> Result<(), String> {
-    let dir = files_dir.join(source_id);
-    tokio::fs::create_dir_all(&dir)
+    let key = source_upload_key(source_id, file_name);
+    blob.put(&key, bytes)
         .await
-        .map_err(|e| format!("could not create upload directory: {e}"))?;
-    let path = dir.join(sanitize_file_name(file_name));
-    tokio::fs::write(&path, bytes)
-        .await
-        .map_err(|e| format!("could not write upload: {e}"))?;
-    Ok(())
-}
-
-fn sanitize_file_name(name: &str) -> String {
-    let base = std::path::Path::new(name)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("upload.bin");
-    base.chars()
-        .map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
-        .collect()
+        .map_err(|e| format!("could not write upload: {e}"))
 }
 
 pub async fn resolve_provider(store: &Store) -> Result<(ProviderConfig, String), String> {

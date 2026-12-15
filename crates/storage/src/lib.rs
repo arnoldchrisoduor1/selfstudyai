@@ -1,5 +1,7 @@
 //! SeaORM persistence. SQLite is the default URL scheme. A `postgres://` URL uses the same migrations and repositories.
 
+pub mod blob;
+mod cleanup;
 mod auth_repos;
 mod content_repos;
 mod credits_repos;
@@ -25,9 +27,15 @@ mod tenant;
 mod tutor_repos;
 mod vector;
 
+pub use blob::{
+    open_blob_store, sanitize_file_name, source_page_key, source_upload_key, BlobError, BlobStore,
+};
 pub use content_repos::{
     AiProviderRepository, AiProviderSecret, ChunkRepository, NewChunkRow, NewTopicRow,
     SearchRepository, SourceRepository, TopicRepository,
+};
+pub use cleanup::{
+    CleanupV1Counts, SETTING_CLEANUP_V1_DONE, SETTING_TOPIC_STUDY_FLAGS_V1_DONE,
 };
 pub use error::StorageError;
 pub use foundations::IdempotencyClaim;

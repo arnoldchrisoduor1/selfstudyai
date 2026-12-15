@@ -35,14 +35,14 @@ fn chunker_respects_sentence_boundaries() {
     let text = sentence.repeat(40);
     let doc = ParsedDocument {
         title: "Doc".into(),
-        topics: vec![ParsedTopic {
-            title: "T".into(),
-            parent_index: None,
-            sections: vec![ParsedSection {
+        topics: {
+            let mut topic = ParsedTopic::new("T".into(), None);
+            topic.sections.push(ParsedSection {
                 text,
                 page_ref: None,
-            }],
-        }],
+            });
+            vec![topic]
+        },
     };
     let chunks = chunk_document(&doc, 40, 5);
     assert!(chunks.len() > 1);

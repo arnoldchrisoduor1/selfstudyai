@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { Button } from "@self-study/ui/Button";
+import { Toggle } from "@self-study/ui/Toggle";
 import { DataTable } from "@self-study/ui/DataTable";
 import { EmptyState } from "@self-study/ui/EmptyState";
 import { ErrorState } from "@self-study/ui/ErrorState";
@@ -26,6 +27,9 @@ export function ProvidersPanel() {
   const [dims, setDims] = useState("1536");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [reembedWarning, setReembedWarning] = useState(false);
+  const [developerOptions, setDeveloperOptions] = useState(false);
+
+  const showDeveloperKinds = developerOptions || kind === "mock" || kind === "ollama";
 
   if (status === "loading") return <Loader label="Loading providers" />;
   if (status === "error") {
@@ -79,6 +83,12 @@ export function ProvidersPanel() {
           Embedding model changed. Sources may need re-embedding.
         </p>
       ) : null}
+      <Toggle
+        label="Developer options (Mock / Ollama kinds)"
+        checked={developerOptions}
+        onCheckedChange={setDeveloperOptions}
+        data-testid="provider-developer-options"
+      />
       <div className="grid gap-md md:grid-cols-2">
         <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} data-testid="provider-name" />
         <Select
@@ -86,8 +96,12 @@ export function ProvidersPanel() {
           value={kind}
           onChange={(e) => setKind(e.target.value)}
           options={[
-            { value: "mock", label: "Mock" },
-            { value: "ollama", label: "Ollama" },
+            ...(showDeveloperKinds
+              ? [
+                  { value: "mock", label: "Mock" },
+                  { value: "ollama", label: "Ollama" },
+                ]
+              : []),
             { value: "openai_compatible", label: "OpenAI compatible" },
             ...(signedIn ? [{ value: "cloud", label: "Cloud AI (credits)" }] : []),
           ]}

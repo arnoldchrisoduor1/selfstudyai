@@ -67,6 +67,8 @@ pub struct Topic {
     pub title: String,
     pub position: i32,
     pub is_core: bool,
+    pub role: String,
+    pub include_in_study: bool,
     pub created_at: String,
     pub updated_at: String,
 }

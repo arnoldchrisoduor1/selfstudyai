@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { Badge } from "@self-study/ui/Badge";
+import { EmptyState } from "@self-study/ui/EmptyState";
 import { Button } from "@self-study/ui/Button";
 import { Card } from "@self-study/ui/Card";
 import { Icon } from "@self-study/ui/Icon";
@@ -29,8 +30,6 @@ import {
   type ResolvedLearningSettings,
   type Subject,
 } from "@/lib/api-client";
-import { settingsPlaceholder } from "@/lib/placeholders/settings";
-
 const PRESETS = [
   {
     id: "standard",
@@ -165,6 +164,12 @@ export function StudyFsrsPanel() {
 
   const selected = presetId(draft.desired_retention);
   const selectedPreset = PRESETS.find((preset) => preset.id === selected);
+  const weightParts = weights.trim() ? weights.split(",").map((part) => part.trim()).filter(Boolean) : [];
+  const advancedLabel = fsrs
+    ? weightParts.length
+      ? `${weightParts.length} weights`
+      : "Default weights"
+    : "Parameters";
 
   function edit(next: LearningSettings) {
     setDraft(next);
@@ -286,7 +291,7 @@ export function StudyFsrsPanel() {
           <p>
             Estimated daily volume:{" "}
             {projected == null
-              ? `${dueToday ?? "—"} cards due now across ${subjectCount} subjects. ${settingsPlaceholder.volumeNote}`
+              ? `${dueToday ?? "—"} cards due now across ${subjectCount} subjects.`
               : `${projected} cards/day at this retention. Not saved.`}
           </p>
         </div>
@@ -329,7 +334,9 @@ export function StudyFsrsPanel() {
           <div>
             <h3 className="font-heading text-headline-sm text-foreground">Advanced parameters</h3>
             <p className="text-body-sm text-text-muted">
-              {fsrs ? "17 weights. Leave empty to use the crate default." : settingsPlaceholder.weightsNote}
+              {fsrs
+                ? "17 weights. Leave empty to use the crate default."
+                : "Review mix, timezone, and test defaults."}
             </p>
           </div>
           <div className="flex items-center gap-sm">
@@ -349,7 +356,7 @@ export function StudyFsrsPanel() {
               </Button>
             ) : null}
             <Button variant="quiet" onClick={() => setAdvanced((open) => !open)}>
-              {settingsPlaceholder.weightsCount}
+              {advancedLabel}
               <Icon name={advanced ? "expand_less" : "expand_more"} size="sm" />
             </Button>
           </div>
@@ -421,90 +428,79 @@ export function StudyFsrsPanel() {
           </div>
           <Badge label={`${subjectCount} active subjects`} tone="neutral" />
         </div>
-        <div className="min-w-0 overflow-x-auto">
-          <div className="flex min-w-[36rem] flex-col gap-sm">
-            <div className="grid grid-cols-[minmax(0,1.6fr)_8rem_6rem_7rem_auto] gap-sm text-label-sm uppercase tracking-wide text-text-muted">
-              <span>Subject</span>
-              <span>Retention target</span>
-              <span>Max interval</span>
-              <span>Use custom settings</span>
-              <span>Actions</span>
-            </div>
-            {(rows && rows.length ? rows : []).map((row) => (
-              <div
-                key={row.subject.id}
-                className="grid grid-cols-[minmax(0,1.6fr)_8rem_6rem_7rem_auto] items-center gap-sm"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-label-md font-semibold text-foreground">{row.subject.name}</p>
-                  <p className="truncate text-body-sm text-text-muted">
-                    {row.due != null ? `${row.due} cards due today` : "Due count unavailable"}
-                    {row.subject.description ? ` · ${row.subject.description}` : ""}
-                  </p>
-                </div>
-                <span className="text-body-sm text-foreground">{row.retention == null ? "—" : pct(row.retention)}</span>
-                <span className="text-body-sm text-text-muted">
-                  {fsrs ? (row.interval == null ? "Default" : String(row.interval)) : "—"}
-                </span>
-                <Toggle
-                  label="Use custom settings"
-                  className="[&>span:last-child]:sr-only"
-                  checked={row.custom}
-                  onCheckedChange={() => undefined}
-                />
-                <div className="flex items-center gap-xs">
-                  {examOn && row.subject.exam_on ? <Badge label={row.subject.exam_on} tone="review" /> : null}
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={!examOn || !row.custom}
-                    title={examOn ? "Clear subject override" : "Coming soon"}
-                    className="disabled:opacity-100"
-                    onClick={() => {
-                      clearLearningOverride(row.subject.id)
-                        .then(() => {
-                          setRows((current) =>
-                            current?.map((item) =>
-                              item.subject.id === row.subject.id ? { ...item, custom: false, retention: resolved?.settings.desired_retention ?? item.retention } : item,
-                            ) ?? null,
-                          );
-                          push("Subject override cleared", "success");
-                        })
-                        .catch(() => push("Could not clear override", "error"));
-                    }}
-                  >
-                    Edit
-                  </Button>
-                </div>
+        {!rows?.length ? (
+          <EmptyState
+            title="No subjects"
+            message="Create a subject to set per-subject retention and intervals."
+            icon="library_books"
+          />
+        ) : (
+          <div className="min-w-0 overflow-x-auto">
+            <div className="flex min-w-[36rem] flex-col gap-sm">
+              <div className="grid grid-cols-[minmax(0,1.6fr)_8rem_6rem_7rem_auto] gap-sm text-label-sm uppercase tracking-wide text-text-muted">
+                <span>Subject</span>
+                <span>Retention target</span>
+                <span>Max interval</span>
+                <span>Use custom settings</span>
+                <span>Actions</span>
               </div>
-            ))}
-            {!rows?.length
-              ? settingsPlaceholder.sampleSubjects.map((row) => (
-                  <div
-                    key={row.name}
-                    className="grid grid-cols-[minmax(0,1.6fr)_8rem_6rem_7rem_auto] items-center gap-sm"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-label-md font-semibold text-foreground">{row.name}</p>
-                      <p className="truncate text-body-sm text-text-muted">{row.meta}</p>
-                      {row.exam ? <Badge label={row.exam} tone="review" /> : null}
-                    </div>
-                    <span className="text-body-sm text-foreground">{row.retention}</span>
-                    <span className="text-body-sm text-text-muted">{row.interval}</span>
-                    <Toggle
-                      label="Use custom settings"
-                      className="[&>span:last-child]:sr-only"
-                      checked={row.custom}
-                      onCheckedChange={() => undefined}
-                    />
-                    <Button variant="secondary" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
+              {rows.map((row) => (
+                <div
+                  key={row.subject.id}
+                  className="grid grid-cols-[minmax(0,1.6fr)_8rem_6rem_7rem_auto] items-center gap-sm"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-label-md font-semibold text-foreground">{row.subject.name}</p>
+                    <p className="truncate text-body-sm text-text-muted">
+                      {row.due != null ? `${row.due} cards due today` : "Due count unavailable"}
+                      {row.subject.description ? ` · ${row.subject.description}` : ""}
+                    </p>
+                  </div>
+                  <span className="text-body-sm text-foreground">{row.retention == null ? "—" : pct(row.retention)}</span>
+                  <span className="text-body-sm text-text-muted">
+                    {fsrs ? (row.interval == null ? "Default" : String(row.interval)) : "—"}
+                  </span>
+                  <Toggle
+                    label="Use custom settings"
+                    className="[&>span:last-child]:sr-only"
+                    checked={row.custom}
+                    onCheckedChange={() => undefined}
+                  />
+                  <div className="flex items-center gap-xs">
+                    {examOn && row.subject.exam_on ? <Badge label={row.subject.exam_on} tone="review" /> : null}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!examOn || !row.custom}
+                      title={examOn ? "Clear subject override" : "Coming soon"}
+                      className="disabled:opacity-100"
+                      onClick={() => {
+                        clearLearningOverride(row.subject.id)
+                          .then(() => {
+                            setRows((current) =>
+                              current?.map((item) =>
+                                item.subject.id === row.subject.id
+                                  ? {
+                                      ...item,
+                                      custom: false,
+                                      retention: resolved?.settings.desired_retention ?? item.retention,
+                                    }
+                                  : item,
+                              ) ?? null,
+                            );
+                            push("Subject override cleared", "success");
+                          })
+                          .catch(() => push("Could not clear override", "error"));
+                      }}
+                    >
                       Edit
                     </Button>
                   </div>
-                ))
-              : null}
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </Card>
 
       <Card className="flex flex-col gap-md p-lg" data-testid="tutor-settings">

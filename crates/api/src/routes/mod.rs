@@ -1,6 +1,7 @@
 pub mod health;
 pub mod openapi;
 mod auth;
+mod chunks;
 pub mod credits;
 mod dev_clock;
 mod export;
@@ -74,6 +75,11 @@ pub fn routes() -> Router<AppState> {
         .route("/sources/{id}/cancel", post(sources::cancel))
         .route("/sources/{id}/retry", post(sources::retry))
         .route("/sources/{id}/reembed", post(sources::reembed))
+        .route(
+            "/sources/{id}/pages/{page}",
+            get(crate::source_pages::get_page),
+        )
+        .route("/chunks/{id}/anchor", get(chunks::anchor))
         .route("/topics", get(topics::list))
         .route("/topics/{id}", axum::routing::patch(topics::update))
         .route("/chunks", get(topics::list_chunks))

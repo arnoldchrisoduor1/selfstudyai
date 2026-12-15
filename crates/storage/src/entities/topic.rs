@@ -12,6 +12,8 @@ pub struct Model {
     pub title: String,
     pub position: i32,
     pub is_core: bool,
+    pub role: String,
+    pub include_in_study: bool,
     pub user_id: Option<String>,
     pub version: i32,
     pub deleted_at: Option<String>,

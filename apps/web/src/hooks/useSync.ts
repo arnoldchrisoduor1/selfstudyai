@@ -9,10 +9,19 @@ import {
 } from "@/lib/api-client";
 import { getDeviceId, setLastSyncAt } from "@/lib/device-id";
 
-export type SyncDisplayState = "synced" | "syncing" | "offline" | "error";
+export type SyncDisplayState = "synced" | "syncing" | "offline" | "error" | "local";
 
-function mapStatus(api: SyncStatus | null, syncing: boolean, errored: boolean): SyncDisplayState {
+function mapStatus(
+  api: SyncStatus | null,
+  syncing: boolean,
+  errored: boolean,
+  signedIn: boolean,
+): SyncDisplayState {
   if (syncing) return "syncing";
+  if (!signedIn) {
+    if (errored || !api) return "offline";
+    return "local";
+  }
   if (errored) return "error";
   if (!api) return "offline";
   if (api.state === "error") return "error";
@@ -21,7 +30,7 @@ function mapStatus(api: SyncStatus | null, syncing: boolean, errored: boolean): 
   return "synced";
 }
 
-export function useSync(enabled: boolean) {
+export function useSync(signedIn: boolean) {
   const [apiStatus, setApiStatus] = useState<SyncStatus | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [errored, setErrored] = useState(false);
@@ -38,10 +47,6 @@ export function useSync(enabled: boolean) {
   }, []);
 
   useEffect(() => {
-    if (!enabled) {
-      setApiStatus({ state: "offline", last_sync_at: null, message: "sign in to sync" });
-      return;
-    }
     let live = true;
     refreshStatus().finally(() => {
       if (!live) return;
@@ -53,10 +58,10 @@ export function useSync(enabled: boolean) {
       live = false;
       window.clearInterval(timer);
     };
-  }, [enabled, refreshStatus, syncing]);
+  }, [refreshStatus, syncing]);
 
   const syncNow = useCallback(async () => {
-    if (!enabled) return;
+    if (!signedIn) return;
     setSyncing(true);
     setErrored(false);
     const deviceId = getDeviceId();
@@ -76,9 +81,9 @@ export function useSync(enabled: boolean) {
     } finally {
       setSyncing(false);
     }
-  }, [enabled, refreshStatus]);
+  }, [signedIn, refreshStatus]);
 
-  const displayState = mapStatus(apiStatus, syncing, errored);
+  const displayState = mapStatus(apiStatus, syncing, errored, signedIn);
 
   return {
     displayState,

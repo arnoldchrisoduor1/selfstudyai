@@ -96,7 +96,10 @@ impl PdfParser {
         let mut pages = Vec::with_capacity(document.pages().len() as usize);
         // Index explicitly: a page-loading failure must not silently truncate the book.
         for index in 0..document.pages().len() {
-            let page = document.pages().get(index).map_err(|e| {
+            let page_index = i32::try_from(index).map_err(|_| {
+                IngestError::Parse(format!("PDF page index {} out of range", index + 1))
+            })?;
+            let page = document.pages().get(page_index).map_err(|e| {
                 IngestError::Parse(format!("could not load PDF page {}: {e}", index + 1))
             })?;
             let text = page.text().map_err(|e| {
@@ -136,14 +139,11 @@ impl PdfParser {
                 .parent()
                 .and_then(|parent| indices.get(&parent).copied());
             let index = topics.len();
-            topics.push(ParsedTopic {
-                title: bookmark
-                    .title()
-                    .filter(|title| !title.trim().is_empty())
-                    .unwrap_or_else(|| "Section".into()),
-                parent_index,
-                sections: Vec::new(),
-            });
+            let title = bookmark
+                .title()
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| "Section".into());
+            topics.push(ParsedTopic::new(title, parent_index));
             if let Some(page) = bookmark
                 .destination()
                 .and_then(|destination| destination.page_index().ok())
@@ -168,14 +168,7 @@ impl PdfParser {
                 for index in destinations.values_mut() {
                     *index += 1;
                 }
-                topics.insert(
-                    0,
-                    ParsedTopic {
-                        title: "Front matter".into(),
-                        parent_index: None,
-                        sections: Vec::new(),
-                    },
-                );
+                topics.insert(0, ParsedTopic::new("Front matter".into(), None));
                 destinations.insert(0, 0);
             }
             let mut boundaries = destinations.into_iter().peekable();
@@ -206,13 +199,13 @@ fn topics_from_pages(pages: Vec<ExtractedPage>) -> Vec<ParsedTopic> {
         .into_iter()
         .enumerate()
         .filter(|(_, page)| !page.text.trim().is_empty())
-        .map(|(index, page)| ParsedTopic {
-            title: format!("Page {}", index + 1),
-            parent_index: None,
-            sections: vec![ParsedSection {
+        .map(|(index, page)| {
+            let mut topic = ParsedTopic::new(format!("Page {}", index + 1), None);
+            topic.sections.push(ParsedSection {
                 text: page.text,
                 page_ref: Some(format!("Page {}", index + 1)),
-            }],
+            });
+            topic
         })
         .collect()
 }
@@ -269,4 +262,48 @@ fn strip_repeated_margins(pages: &mut [ExtractedPage]) {
             .collect::<Vec<_>>()
             .join("\n");
     }
+}
+
+/// Render a single PDF page to PNG bytes. `page_number` is 1-based.
+pub fn render_page_png(document_bytes: &[u8], page_number: u32) -> Result<Vec<u8>, IngestError> {
+    if page_number == 0 {
+        return Err(IngestError::Parse("page number must be at least 1".into()));
+    }
+    let pdfium = pdfium()?;
+    let document = pdfium
+        .load_pdf_from_byte_slice(document_bytes, None)
+        .map_err(|e| IngestError::Parse(format!("could not open PDF: {e}")))?;
+    let page_count = document.pages().len();
+    let index = i32::try_from(page_number - 1)
+        .map_err(|_| IngestError::Parse("page number is too large".into()))?;
+    if index < 0 || index >= page_count {
+        return Err(IngestError::Parse(format!(
+            "page {} is out of range (document has {} pages)",
+            page_number, page_count
+        )));
+    }
+    let page = document.pages().get(index).map_err(|e| {
+        IngestError::Parse(format!("could not load PDF page {}: {e}", page_number))
+    })?;
+    let width_pts = page.width().value as f32;
+    let target_width = (width_pts * 1.5).round().max(1.0) as i32;
+    let render_config = PdfRenderConfig::new()
+        .set_target_width(target_width)
+        .set_maximum_height(10_000)
+        .render_form_data(true)
+        .render_annotations(true);
+    let bitmap = page
+        .render_with_config(&render_config)
+        .map_err(|e| IngestError::Parse(format!("could not render page {}: {e}", page_number)))?;
+    let raster = bitmap
+        .as_image()
+        .map_err(|e| IngestError::Parse(format!("could not decode rendered page: {e}")))?;
+    let mut png = Vec::new();
+    raster
+        .write_to(
+            &mut std::io::Cursor::new(&mut png),
+            image::ImageFormat::Png,
+        )
+        .map_err(|e| IngestError::Parse(format!("could not encode PNG: {e}")))?;
+    Ok(png)
 }

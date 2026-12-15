@@ -6,7 +6,7 @@ export default function SourcesPage() {
   return (
     <>
       <Head>
-        <title>Sources · Self Study</title>
+        <title>All materials · Self Study</title>
       </Head>
       <SourcesSection />
     </>

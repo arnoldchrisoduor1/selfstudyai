@@ -4,9 +4,12 @@ import { useRouter } from "next/router";
 import { Badge } from "@self-study/ui/Badge";
 import { Button } from "@self-study/ui/Button";
 import { Card } from "@self-study/ui/Card";
+import { EmptyState } from "@self-study/ui/EmptyState";
 import { FilterChip } from "@self-study/ui/FilterChip";
 import { Icon } from "@self-study/ui/Icon";
+import { Loader } from "@self-study/ui/Loader";
 import { SearchInput } from "@self-study/ui/SearchInput";
+import { Skeleton } from "@self-study/ui/Skeleton";
 
 import {
   createSession,
@@ -35,13 +38,11 @@ import {
 } from "@/lib/api-client";
 import { setActiveSessionId } from "@/lib/active-session";
 import { basePath } from "@/lib/nav";
-import {
-  overviewPlaceholder,
-  type OverviewDot,
-  type OverviewSubjectSample,
-} from "@/lib/placeholders/overview";
 
 type RangeKey = "7" | "30" | "90";
+type SubjectDot = "primary" | "secondary" | "review";
+
+const SUBJECT_DOTS: SubjectDot[] = ["primary", "secondary", "review"];
 
 interface ChartDay {
   label: string;
@@ -59,12 +60,12 @@ interface LiveSubject {
 }
 
 interface LiveOverview {
-  name: string;
-  due: number;
-  streak: number;
-  answered: number;
-  goal: number;
-  retentionPct: number;
+  name: string | null;
+  due: number | null;
+  streak: number | null;
+  answered: number | null;
+  goal: number | null;
+  retentionPct: number | null;
   weeklyPoints: number;
   weeklyDeltaPct: number | null;
   gold: number | null;
@@ -81,13 +82,13 @@ interface LiveOverview {
   weak: MasteryRow[];
 }
 
-const dotClass: Record<OverviewDot, string> = {
+const dotClass: Record<SubjectDot, string> = {
   primary: "bg-primary",
   secondary: "bg-secondary",
   review: "bg-status-review",
 };
 
-const barClass: Record<OverviewDot, string> = {
+const barClass: Record<SubjectDot, string> = {
   primary: "bg-primary",
   secondary: "bg-secondary",
   review: "bg-status-review",
@@ -137,16 +138,6 @@ function formatWhen(iso: string): string {
   return then.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
-function retentionAt(index: number, count: number, series: number[]): number {
-  if (series.length === 0) return 90;
-  if (count <= 1) return series[0];
-  const position = (index / (count - 1)) * (series.length - 1);
-  const left = Math.floor(position);
-  const right = Math.min(series.length - 1, left + 1);
-  const mix = position - left;
-  return series[left] * (1 - mix) + series[right] * mix;
-}
-
 function formatCount(value: number): string {
   return new Intl.NumberFormat("en-US").format(value);
 }
@@ -185,7 +176,11 @@ function sumPoints(rows: DailyActivity[], start: string, end: string): number {
   }, 0);
 }
 
-function Meter({ value, tone }: { value: number; tone: OverviewDot }) {
+function dash(value: number | null | undefined): string {
+  return value == null ? "—" : String(value);
+}
+
+function Meter({ value, tone }: { value: number; tone: SubjectDot }) {
   const width = Math.max(0, Math.min(100, value));
   return (
     <div className="h-sm w-full overflow-hidden rounded-full bg-surface-dim">
@@ -277,15 +272,7 @@ function SoonButton({
   );
 }
 
-function PointsChart({
-  days,
-  retention,
-  liveRetention,
-}: {
-  days: ChartDay[];
-  retention: number[];
-  liveRetention: boolean;
-}) {
+function PointsChart({ days, liveRetention }: { days: ChartDay[]; liveRetention: boolean }) {
   const width = 700;
   const height = 160;
   const baseline = 150;
@@ -301,12 +288,8 @@ function PointsChart({
     };
   });
   const points = days.flatMap((day, index) => {
-    const value = liveRetention
-      ? day.retention == null
-        ? null
-        : day.retention * 100
-      : retentionAt(index, days.length, retention);
-    if (value == null) return [];
+    if (!liveRetention || day.retention == null) return [];
+    const value = day.retention * 100;
     const y = baseline - ((Math.max(70, Math.min(100, value)) - 70) / 30) * (baseline - 16);
     return [{ x: slot * index + slot / 2, y }];
   });
@@ -395,6 +378,43 @@ function PointsChart({
   );
 }
 
+function OverviewLoadingSkeleton() {
+  return (
+    <section className="flex w-full min-w-0 flex-col gap-lg" data-testid="overview">
+      <div className="flex min-w-0 flex-col justify-between gap-md md:flex-row md:items-center">
+        <div className="min-w-0 flex-1 space-y-xs">
+          <Skeleton className="h-8 w-72 max-w-full" />
+          <Skeleton className="h-5 w-96 max-w-full" />
+        </div>
+        <Skeleton className="h-[4.5rem] w-full max-w-sm shrink-0 rounded-card" />
+      </div>
+      <div className="grid grid-cols-1 gap-md md:grid-cols-2 min-[949px]:grid-cols-5">
+        {Array.from({ length: 5 }, (_, index) => (
+          <Skeleton key={index} className="h-28 rounded-card" />
+        ))}
+      </div>
+      <div className="grid grid-cols-1 gap-lg min-[949px]:grid-cols-12">
+        <div className="flex min-w-0 flex-col gap-md min-[949px]:col-span-8">
+          <Skeleton className="h-6 w-48" />
+          <Skeleton className="h-36 rounded-card" />
+          <Skeleton className="h-36 rounded-card" />
+        </div>
+        <div className="flex min-w-0 flex-col gap-md min-[949px]:col-span-4">
+          <Skeleton className="h-40 rounded-card" />
+          <Skeleton className="h-48 rounded-card" />
+          <Skeleton className="h-36 rounded-card" />
+        </div>
+      </div>
+      <Skeleton className="h-64 rounded-card" />
+      <div className="grid grid-cols-1 gap-lg min-[949px]:grid-cols-2">
+        <Skeleton className="h-48 rounded-card" />
+        <Skeleton className="h-48 rounded-card" />
+      </div>
+      <Loader label="Loading overview" className="justify-center py-sm" />
+    </section>
+  );
+}
+
 export function OverviewSection() {
   const router = useRouter();
   const [live, setLive] = useState<LiveOverview | null>(null);
@@ -412,7 +432,10 @@ export function OverviewSection() {
   const [noteAnswer, setNoteAnswer] = useState("");
   const [noteCitations, setNoteCitations] = useState<SearchAnswerCitation[]>([]);
   const [noteLoading, setNoteLoading] = useState(false);
-  const sample = overviewPlaceholder;
+  const [status, setStatus] = useState<"loading" | "ready">("loading");
+  const [batchLoading, setBatchLoading] = useState(true);
+  const [queueLoading, setQueueLoading] = useState(true);
+  const [upcomingLoading, setUpcomingLoading] = useState(true);
 
   useEffect(() => {
     listFlags()
@@ -433,6 +456,10 @@ export function OverviewSection() {
 
   useEffect(() => {
     let cancelled = false;
+    setStatus("loading");
+    setBatchLoading(true);
+    setQueueLoading(true);
+    setUpcomingLoading(true);
     const today = new Date();
     const from = iso(addDays(today, -89));
     Promise.allSettled([
@@ -449,30 +476,49 @@ export function OverviewSection() {
       const dash = dashboard.status === "fulfilled" ? dashboard.value : null;
       if (dash?.estimated_review_minutes != null) setReviewMinutes(dash.estimated_review_minutes);
       if (dash?.subjects_due != null) setSubjectsDue(dash.subjects_due);
-      getDueQueueLoad().then((body) => {
-        if (cancelled || Array.isArray(body)) return;
-        const groups = new Map<string, { count: number; overdue: number }>();
-        for (const item of body.items) {
-          const name = item.subject_name || "Subject";
-          const row = groups.get(name) ?? { count: 0, overdue: 0 };
-          row.count += 1;
-          if (item.overdue_days > 0) row.overdue += 1;
-          groups.set(name, row);
-        }
-        setDecay([...groups].map(([name, row]) => ({ name, ...row })));
-      }).catch(() => {
-        if (!cancelled) setDecay(null);
-      });
-      getNextBatch().then((row) => {
-        if (!cancelled) setBatch(row);
-      }).catch(() => {
-        if (!cancelled) setBatch(null);
-      });
-      getUpcomingTest().then((row) => {
-        if (!cancelled) setUpcoming(row);
-      }).catch(() => {
-        if (!cancelled) setUpcoming(null);
-      });
+      getDueQueueLoad()
+        .then((body) => {
+          if (cancelled) return;
+          if (Array.isArray(body)) {
+            setDecay([]);
+            return;
+          }
+          const groups = new Map<string, { count: number; overdue: number }>();
+          for (const item of body.items) {
+            const name = item.subject_name || "Subject";
+            const row = groups.get(name) ?? { count: 0, overdue: 0 };
+            row.count += 1;
+            if (item.overdue_days > 0) row.overdue += 1;
+            groups.set(name, row);
+          }
+          setDecay([...groups].map(([name, row]) => ({ name, ...row })));
+        })
+        .catch(() => {
+          if (!cancelled) setDecay([]);
+        })
+        .finally(() => {
+          if (!cancelled) setQueueLoading(false);
+        });
+      getNextBatch()
+        .then((row) => {
+          if (!cancelled) setBatch(row);
+        })
+        .catch(() => {
+          if (!cancelled) setBatch(null);
+        })
+        .finally(() => {
+          if (!cancelled) setBatchLoading(false);
+        });
+      getUpcomingTest()
+        .then((row) => {
+          if (!cancelled) setUpcoming(row);
+        })
+        .catch(() => {
+          if (!cancelled) setUpcoming(null);
+        })
+        .finally(() => {
+          if (!cancelled) setUpcomingLoading(false);
+        });
       if (subjects.status === "fulfilled") {
         Promise.all(
           subjects.value.map(async (subject) => {
@@ -494,15 +540,15 @@ export function OverviewSection() {
       const previous = sumPoints(rows, prevStart, prevEnd);
       const profile = profiles.status === "fulfilled" ? profiles.value[0] : undefined;
       setLive({
-        name: profile?.display_name || sample.name,
-        due: dash?.due_today ?? 0,
-        streak: dash?.streak.current ?? 0,
-        answered: dash?.today.answered ?? 0,
-        goal: dash?.today.goal ?? 0,
+        name: profile?.display_name ?? null,
+        due: dash?.due_today ?? null,
+        streak: dash?.streak?.current ?? null,
+        answered: dash?.today?.answered ?? null,
+        goal: dash?.today?.goal ?? null,
         retentionPct:
           settings.status === "fulfilled"
             ? Math.round(settings.value.settings.desired_retention * 100)
-            : 90,
+            : null,
         weeklyPoints: weekly,
         weeklyDeltaPct: previous > 0 ? Math.round(((weekly - previous) / previous) * 100) : null,
         gold: gold.status === "fulfilled" ? gold.value.length : null,
@@ -525,11 +571,12 @@ export function OverviewSection() {
         activity: rows,
         weak: dash?.weakest_topics ?? [],
       });
+      setStatus("ready");
     });
     return () => {
       cancelled = true;
     };
-  }, [sample.name]);
+  }, []);
 
   const chartDays = useMemo(() => {
     if (!live) return buildDays([], 7, new Date());
@@ -538,28 +585,16 @@ export function OverviewSection() {
     return buildDays(live.activity, count, new Date());
   }, [live, range]);
 
-  const retention = sample.retention;
   const liveRetention = Boolean(live?.activity.some((row) => "retention" in row));
-  const name = live?.name ?? sample.name;
-  const due = live?.due ?? 0;
-  const streak = live?.streak ?? 0;
-  const answered = live?.answered ?? 0;
-  const goal = live?.goal ?? 0;
-  const todayPct = goal > 0 ? Math.round((answered / goal) * 100) : 0;
-  const subjectCount = live ? live.subjects.length : sample.scheduledSubjects;
-  const studyCards: { id?: string; name: string; sample: OverviewSubjectSample }[] = live?.subjects.length
-    ? live.subjects.map((subject, index) => ({
-        id: subject.id,
-        name: subject.name,
-        sample: {
-          ...sample.subjects[index % sample.subjects.length],
-          chapter: subject.description || sample.subjects[index % sample.subjects.length].chapter,
-        },
-      }))
-    : sample.subjects.map((subject) => ({
-        name: subject.name,
-        sample: subject,
-      }));
+  const subjects = live?.subjects ?? [];
+  const due = live?.due ?? null;
+  const streak = live?.streak ?? null;
+  const answered = live?.answered ?? null;
+  const goal = live?.goal ?? null;
+  const todayPct =
+    answered != null && goal != null && goal > 0 ? Math.round((answered / goal) * 100) : 0;
+  const subjectCountLabel =
+    subjectsDue != null ? String(subjectsDue) : subjects.length > 0 ? String(subjects.length) : "—";
 
   async function resumeSubject(subjectId: string) {
     const plan = await getResumePlan(subjectId);
@@ -609,16 +644,36 @@ export function OverviewSection() {
     }
   }
 
+  if (status === "loading") {
+    return <OverviewLoadingSkeleton />;
+  }
+
+  const displayName = live?.name;
+  const goldDisplay =
+    live?.goldCount != null ? String(live.goldCount) : live?.gold != null ? String(live.gold) : "—";
+
   return (
     <section className="flex w-full min-w-0 flex-col gap-lg" data-testid="overview">
       <div className="flex min-w-0 flex-col justify-between gap-md md:flex-row md:items-center">
         <div className="min-w-0">
           <h1 className="truncate text-headline-md font-bold leading-tight text-foreground">
-            {greeting(new Date())}, {name}
+            {greeting(new Date())}
+            {displayName ? `, ${displayName}` : ""}
           </h1>
           <p className="mt-xs text-body-md text-text-muted">
-            You have <strong className="font-semibold text-foreground">{due} cards</strong> scheduled across{" "}
-            <strong className="font-semibold text-foreground">{subjectsDue ?? subjectCount} subjects</strong> today.
+            {due === 0 ? (
+              <>
+                Nothing due today across{" "}
+                <strong className="font-semibold text-foreground">{subjectCountLabel} subjects</strong>.
+              </>
+            ) : due != null ? (
+              <>
+                You have <strong className="font-semibold text-foreground">{due} cards</strong> scheduled across{" "}
+                <strong className="font-semibold text-foreground">{subjectCountLabel} subjects</strong> today.
+              </>
+            ) : (
+              <>Today&apos;s schedule is unavailable.</>
+            )}
           </p>
         </div>
         <Card className="flex shrink-0 items-center gap-md rounded-card px-md py-sm shadow-sm">
@@ -627,7 +682,9 @@ export function OverviewSection() {
               <Icon name="local_fire_department" size="sm" />
             </span>
             <span className="flex flex-col">
-              <span className="text-body-md font-bold leading-tight text-foreground">{streak}-day streak</span>
+              <span className="text-body-md font-bold leading-tight text-foreground">
+                {streak != null ? `${streak}-day streak` : "—"}
+              </span>
               <span className="text-label-sm leading-tight text-text-muted">Active consistency</span>
             </span>
           </div>
@@ -636,7 +693,7 @@ export function OverviewSection() {
             <DayRing pct={todayPct} />
             <span className="flex flex-col">
               <span className="text-body-md font-bold leading-tight text-foreground">
-                {answered}/{goal}
+                {answered != null && goal != null ? `${answered}/${goal}` : "—"}
               </span>
               <span className="text-label-sm leading-tight text-text-muted">Cards today</span>
             </span>
@@ -647,74 +704,75 @@ export function OverviewSection() {
       <div className="grid grid-cols-1 gap-md md:grid-cols-2 min-[949px]:grid-cols-5">
         <Metric
           label="Knowledge Score"
-          value={live?.knowledge == null ? String(sample.knowledgeScore) : String(live.knowledge)}
-          suffix={`/ ${sample.knowledgeScale}`}
+          value={dash(live?.knowledge)}
           delta={
-            <>
-              <Icon name="arrow_upward" size="sm" />
-              <span>
-                {live?.knowledgeDelta == null
-                  ? sample.knowledgeDelta
-                  : `${live.knowledgeDelta >= 0 ? "+" : ""}${live.knowledgeDelta}`}
-              </span>
-            </>
+            live?.knowledgeDelta != null ? (
+              <>
+                <Icon name="arrow_upward" size="sm" />
+                <span>
+                  {live.knowledgeDelta >= 0 ? "+" : ""}
+                  {live.knowledgeDelta}
+                </span>
+              </>
+            ) : undefined
           }
           detail="Calculated across all subjects"
         />
         <Metric
           label="Reviews Due"
-          value={String(due)}
-          delta={<span>{live?.retentionPct ?? 90}% target</span>}
-          detail={reviewMinutes == null ? sample.estimatedMinutes : `${reviewMinutes} min`}
+          value={dash(due)}
+          delta={
+            live?.retentionPct != null ? <span>{live.retentionPct}% target</span> : undefined
+          }
+          detail={reviewMinutes != null ? `${reviewMinutes} min estimated` : "—"}
         />
         <Metric
           label="Questions Mastered"
-          value={live?.mastered == null ? sample.mastered : String(live.mastered)}
+          value={dash(live?.mastered)}
           delta={
-            <>
-              <Icon name="trending_up" size="sm" />
-              <span>
-                {live?.masteredDelta == null
-                  ? sample.masteredDelta
-                  : `${live.masteredDelta >= 0 ? "+" : ""}${live.masteredDelta}`}
-              </span>
-            </>
+            live?.masteredDelta != null ? (
+              <>
+                <Icon name="trending_up" size="sm" />
+                <span>
+                  {live.masteredDelta >= 0 ? "+" : ""}
+                  {live.masteredDelta}
+                </span>
+              </>
+            ) : undefined
           }
-          detail={live?.stabilityPct == null ? sample.masteredStability : `${live.stabilityPct}% stability`}
+          detail={live?.stabilityPct != null ? `${live.stabilityPct}% stability` : "—"}
         />
         <Metric
           label="Weekly Points"
-          value={formatCount(live?.weeklyPoints ?? 0)}
+          value={live ? formatCount(live.weeklyPoints) : "—"}
           deltaTone="review"
           delta={
-            <>
-              <Icon name="bolt" size="sm" />
-              <span>
-                {live?.weeklyDeltaPct == null ? "0% vs last week" : `${live.weeklyDeltaPct > 0 ? "+" : ""}${live.weeklyDeltaPct}% vs last week`}
-              </span>
-            </>
+            live?.weeklyDeltaPct != null ? (
+              <>
+                <Icon name="bolt" size="sm" />
+                <span>
+                  {live.weeklyDeltaPct > 0 ? "+" : ""}
+                  {live.weeklyDeltaPct}% vs last week
+                </span>
+              </>
+            ) : undefined
           }
           detail="Earned across active sessions"
         />
         <Metric
           label="Gold Questions"
-          value={
-            live?.goldCount != null
-              ? String(live.goldCount)
-              : live?.gold == null
-                ? String(sample.goldCount)
-                : String(live.gold)
-          }
+          value={goldDisplay}
           deltaTone="review"
           delta={
-            <>
-              <Icon name="star" size="sm" />
-              <span>
-                {live?.goldDelta == null
-                  ? sample.goldDelta
-                  : `${live.goldDelta >= 0 ? "+" : ""}${live.goldDelta} this week`}
-              </span>
-            </>
+            live?.goldDelta != null ? (
+              <>
+                <Icon name="star" size="sm" />
+                <span>
+                  {live.goldDelta >= 0 ? "+" : ""}
+                  {live.goldDelta} this week
+                </span>
+              </>
+            ) : undefined
           }
           detail="Mastered high-yield concepts"
         />
@@ -725,131 +783,169 @@ export function OverviewSection() {
           <div className="flex items-center justify-between gap-sm">
             <div className="flex items-center gap-sm">
               <h2 className="text-headline-sm font-bold text-foreground">Continue studying</h2>
-              <Badge label={`${studyCards.length} active`} />
+              {subjects.length > 0 ? <Badge label={`${subjects.length} active`} /> : null}
             </div>
             <Button variant="quiet" className="min-h-11 px-sm" onClick={() => router.push(`${basePath}/subjects/`)}>
               All subjects
               <Icon name="chevron_right" size="sm" />
             </Button>
           </div>
-          {studyCards.map((card) => {
-            const progress = card.id ? progressBySubject[card.id] : undefined;
-            return (
-            <Card key={card.id ?? card.name} className="rounded-card p-md shadow-sm">
-              <div className="flex flex-col justify-between gap-sm md:flex-row md:items-start">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-sm">
-                    <span className={`h-sm w-sm shrink-0 rounded-full ${dotClass[card.sample.dot]}`} />
-                    <h3 className="text-body-lg font-bold text-foreground">{card.name}</h3>
-                    <Badge
-                      label={progress?.chapter_title || card.sample.tag}
-                      tone={card.sample.tagTone === "primary" ? "stable" : "neutral"}
-                      className="rounded-md"
-                    />
+          {subjects.length === 0 ? (
+            <div className="flex flex-col gap-sm">
+              <EmptyState title="No subjects" message="Add a subject to continue studying." />
+              <Button variant="primary" className="self-start" onClick={() => router.push(`${basePath}/subjects/`)}>
+                Go to subjects
+              </Button>
+            </div>
+          ) : (
+            subjects.map((subject, index) => {
+              const progress = progressBySubject[subject.id];
+              const dot = SUBJECT_DOTS[index % SUBJECT_DOTS.length];
+              const subtitle = progress?.chapter_title ?? subject.description;
+              return (
+                <Card key={subject.id} className="rounded-card p-md shadow-sm">
+                  <div className="flex flex-col justify-between gap-sm md:flex-row md:items-start">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-sm">
+                        <span className={`h-sm w-sm shrink-0 rounded-full ${dotClass[dot]}`} />
+                        <h3 className="text-body-lg font-bold text-foreground">{subject.name}</h3>
+                        {progress?.chapter_title ? (
+                          <Badge label={progress.chapter_title} tone="stable" className="rounded-md" />
+                        ) : null}
+                      </div>
+                      {subtitle ? (
+                        <p className="mt-xs truncate text-body-sm text-text-muted">{subtitle}</p>
+                      ) : null}
+                    </div>
+                    {progress ? (
+                      <Button
+                        variant="secondary"
+                        className="min-h-8 shrink-0 px-sm py-0 text-body-sm max-md:min-h-11"
+                        onClick={() => void resumeSubject(subject.id)}
+                      >
+                        Resume
+                        <Icon name="arrow_forward" size="sm" />
+                      </Button>
+                    ) : (
+                      <SoonButton
+                        variant="secondary"
+                        className="min-h-8 shrink-0 px-sm py-0 text-body-sm disabled:opacity-100 max-md:min-h-11"
+                      >
+                        Resume
+                        <Icon name="arrow_forward" size="sm" />
+                      </SoonButton>
+                    )}
                   </div>
-                  <p className="mt-xs truncate text-body-sm text-text-muted">
-                    {progress?.chapter_title || card.sample.chapter}
-                  </p>
-                </div>
-                {progress && card.id ? (
-                  <Button
-                    variant="secondary"
-                    className="min-h-8 shrink-0 px-sm py-0 text-body-sm max-md:min-h-11"
-                    onClick={() => void resumeSubject(card.id!)}
-                  >
-                    Resume
-                    <Icon name="arrow_forward" size="sm" />
-                  </Button>
-                ) : (
-                  <SoonButton variant="secondary" className="min-h-8 shrink-0 px-sm py-0 text-body-sm disabled:opacity-100 max-md:min-h-11">
-                    Resume
-                    <Icon name="arrow_forward" size="sm" />
-                  </SoonButton>
-                )}
-              </div>
-              <div className="mt-sm space-y-xs border-t border-border pt-sm">
-                <div className="flex items-center justify-between text-label-sm">
-                  <span className="font-medium text-text-muted">Syllabus Completion</span>
-                  <span className="font-bold text-foreground">{progress?.completion_pct ?? card.sample.completion}%</span>
-                </div>
-                <Meter value={progress?.completion_pct ?? card.sample.completion} tone={card.sample.bar} />
-                <div className="flex flex-col justify-between gap-xs text-label-sm text-text-muted md:flex-row md:items-center">
-                  <div className="flex flex-wrap items-center gap-md">
-                    <span className="inline-flex items-center gap-xs">
-                      <Icon name="style" size="sm" />
-                      {card.sample.flashcards}
-                    </span>
-                    <span className="inline-flex items-center gap-xs">
-                      <Icon name="description" size="sm" />
-                      {card.sample.notes}
-                    </span>
-                  </div>
-                  <span>{progress?.last_studied_at ? progress.last_studied_at.slice(0, 10) : card.sample.studied}</span>
-                </div>
-              </div>
-            </Card>
-            );
-          })}
+                  {progress ? (
+                    <div className="mt-sm space-y-xs border-t border-border pt-sm">
+                      <div className="flex items-center justify-between text-label-sm">
+                        <span className="font-medium text-text-muted">Syllabus Completion</span>
+                        <span className="font-bold text-foreground">{progress.completion_pct}%</span>
+                      </div>
+                      <Meter value={progress.completion_pct} tone={dot} />
+                      <div className="flex flex-col justify-between gap-xs text-label-sm text-text-muted md:flex-row md:items-center">
+                        <div className="flex flex-wrap items-center gap-md">
+                          {progress.card_count > 0 ? (
+                            <span className="inline-flex items-center gap-xs">
+                              <Icon name="style" size="sm" />
+                              {progress.mastered_count} / {progress.card_count} cards
+                            </span>
+                          ) : null}
+                          {progress.note_count > 0 ? (
+                            <span className="inline-flex items-center gap-xs">
+                              <Icon name="description" size="sm" />
+                              {progress.note_count} notes
+                            </span>
+                          ) : null}
+                        </div>
+                        <span>
+                          {progress.last_studied_at ? progress.last_studied_at.slice(0, 10) : "—"}
+                        </span>
+                      </div>
+                    </div>
+                  ) : null}
+                </Card>
+              );
+            })
+          )}
         </div>
 
         <div className="flex min-w-0 flex-col gap-md min-[949px]:col-span-4">
           <Card className="rounded-card border-primary-border bg-primary-subtle p-md shadow-sm">
             <div className="flex items-center justify-between text-label-sm font-semibold uppercase tracking-wide text-primary">
               <span>Next recommended batch</span>
-              <span>{batch ? `${batch.estimated_minutes} min` : "2.5 min"}</span>
+              {batch && !batchLoading ? <span>{batch.estimated_minutes} min</span> : null}
             </div>
-            <h3 className="mt-sm text-headline-sm font-bold text-foreground">{batch?.title ?? sample.burstTitle}</h3>
-            <p className="mt-xs text-body-sm text-text-muted">{sample.burstBody}</p>
-            <SoonButton variant="primary" className="mt-sm min-h-8 w-full px-sm py-0 text-body-sm disabled:opacity-100 max-md:min-h-11">
-              <Icon name="bolt" size="sm" />
-              {sample.burstLabel}
-            </SoonButton>
-            <p className="mt-sm flex items-center justify-center gap-xs text-label-sm text-text-muted">
-              <Icon name="star" size="sm" className="text-status-review" />
-              {sample.burstNote}
-            </p>
+            {batchLoading ? (
+              <div className="mt-sm space-y-xs">
+                <Skeleton className="h-6 w-full" />
+                <Skeleton className="h-4 w-3/4" />
+              </div>
+            ) : batch && (batch.title || batch.reason) ? (
+              <>
+                <h3 className="mt-sm text-headline-sm font-bold text-foreground">
+                  {batch.title ?? "Recommended review"}
+                </h3>
+                {batch.reason ? <p className="mt-xs text-body-sm text-text-muted">{batch.reason}</p> : null}
+                <SoonButton
+                  variant="primary"
+                  className="mt-sm min-h-8 w-full px-sm py-0 text-body-sm disabled:opacity-100 max-md:min-h-11"
+                >
+                  <Icon name="bolt" size="sm" />
+                  Start batch
+                </SoonButton>
+              </>
+            ) : (
+              <EmptyState title="No batch" message="Nothing recommended right now." />
+            )}
           </Card>
 
           <Card className="rounded-card p-md shadow-sm">
             <p className="text-label-sm font-semibold uppercase tracking-wide text-text-muted">
               Queued by retention decay
             </p>
-            <div className="mt-sm flex flex-col gap-xs">
-              {(decay
-                ? decay.map((row) => ({
-                    name: row.name,
-                    stability: `${row.count} due`,
-                    overdue: row.overdue ? `${row.overdue} overdue` : "",
-                    count: String(row.count),
-                    dot: "primary" as const,
-                  }))
-                : sample.queue
-              ).map((row) => (
-                <div key={row.name} className="flex items-center justify-between gap-sm rounded-md p-sm">
-                  <div className="flex min-w-0 items-center gap-sm">
-                    <span className={`h-sm w-sm shrink-0 rounded-full ${dotClass[row.dot]}`} />
-                    <span className="min-w-0">
-                      <span className="block truncate text-body-sm font-semibold text-foreground">{row.name}</span>
-                      <span className="block text-label-sm text-text-muted">{row.stability}</span>
+            {queueLoading ? (
+              <div className="mt-sm flex flex-col gap-xs">
+                <Skeleton className="h-12 w-full rounded-md" />
+                <Skeleton className="h-12 w-full rounded-md" />
+              </div>
+            ) : decay && decay.length > 0 ? (
+              <div className="mt-sm flex flex-col gap-xs">
+                {decay.map((row) => (
+                  <div key={row.name} className="flex items-center justify-between gap-sm rounded-md p-sm">
+                    <div className="flex min-w-0 items-center gap-sm">
+                      <span className={`h-sm w-sm shrink-0 rounded-full ${dotClass["primary"]}`} />
+                      <span className="min-w-0">
+                        <span className="block truncate text-body-sm font-semibold text-foreground">{row.name}</span>
+                        <span className="block text-label-sm text-text-muted">{row.count} due</span>
+                      </span>
+                    </div>
+                    <span className="flex items-center gap-sm">
+                      {row.overdue > 0 ? (
+                        <Badge label={`${row.overdue} overdue`} tone="weak" className="rounded-md" />
+                      ) : null}
+                      <span className="text-body-md font-bold text-foreground">{row.count}</span>
                     </span>
                   </div>
-                  <span className="flex items-center gap-sm">
-                    {row.overdue ? <Badge label={row.overdue} tone="weak" className="rounded-md" /> : null}
-                    <span className="text-body-md font-bold text-foreground">{row.count}</span>
-                  </span>
-                </div>
-              ))}
-            </div>
-            <div className="mt-sm border-t border-border pt-sm">
-              <Button
-                variant="secondary"
-                className="min-h-8 w-full px-sm py-0 text-body-sm max-md:min-h-11"
-                onClick={() => router.push(`${basePath}/study/?mode=review_due`)}
-              >
-                <Icon name="play_arrow" size="sm" />
-                Review all {due} due cards
-              </Button>
-            </div>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-sm">
+                <EmptyState title="Nothing due" message="No cards are queued by retention decay." />
+              </div>
+            )}
+            {due != null && due > 0 ? (
+              <div className="mt-sm border-t border-border pt-sm">
+                <Button
+                  variant="secondary"
+                  className="min-h-8 w-full px-sm py-0 text-body-sm max-md:min-h-11"
+                  onClick={() => router.push(`${basePath}/study/?mode=review_due`)}
+                >
+                  <Icon name="play_arrow" size="sm" />
+                  Review all {due} due cards
+                </Button>
+              </div>
+            ) : null}
           </Card>
 
           <Card className="rounded-card p-md shadow-sm">
@@ -858,41 +954,40 @@ export function OverviewSection() {
                 <Icon name="assignment_turned_in" size="sm" className="text-primary" />
                 Upcoming Final Test
               </span>
-              <Badge
-                label={
-                  upcoming == null
-                    ? sample.upcomingWhen
-                    : upcoming.days_until == null
-                      ? "No date"
-                      : `${upcoming.days_until} days`
-                }
-                tone="stable"
-                className="rounded-md"
-              />
+              {upcoming && !upcomingLoading && upcoming.days_until != null ? (
+                <Badge label={`${upcoming.days_until} days`} tone="stable" className="rounded-md" />
+              ) : null}
             </div>
-            <div className="mt-sm flex items-baseline justify-between gap-sm">
-              <h3 className="text-body-md font-bold text-foreground">
-                {upcoming == null ? sample.upcomingTitle : upcoming.exam_on ?? "No exam date"}
-              </h3>
-              <span className="text-body-md font-bold text-primary">
-                {upcoming ? upcoming.readiness : sample.upcomingReadiness}%
-              </span>
-            </div>
-            <p className="mt-xs text-label-sm text-text-muted">
-              {upcoming ? `Target ${upcoming.target}% · ${upcoming.band}` : sample.upcomingTarget}
-            </p>
-            <div className="mt-sm">
-              <Meter value={upcoming?.readiness ?? sample.upcomingReadiness} tone="primary" />
-            </div>
-            <div className="mt-sm flex items-center justify-between text-label-sm">
-              <span className="text-text-muted">
-                {upcoming ? upcoming.readiness : sample.upcomingReadiness}% readiness
-              </span>
-              <SoonButton variant="quiet" className="min-h-11 px-sm disabled:opacity-100">
-                Configure test
-                <Icon name="chevron_right" size="sm" />
-              </SoonButton>
-            </div>
+            {upcomingLoading ? (
+              <div className="mt-sm space-y-xs">
+                <Skeleton className="h-5 w-full" />
+                <Skeleton className="h-3 w-2/3" />
+              </div>
+            ) : upcoming && upcoming.exam_on ? (
+              <>
+                <div className="mt-sm flex items-baseline justify-between gap-sm">
+                  <h3 className="text-body-md font-bold text-foreground">{upcoming.exam_on}</h3>
+                  <span className="text-body-md font-bold text-primary">{upcoming.readiness}%</span>
+                </div>
+                <p className="mt-xs text-label-sm text-text-muted">
+                  Target {upcoming.target}% · {upcoming.band}
+                </p>
+                <div className="mt-sm">
+                  <Meter value={upcoming.readiness} tone="primary" />
+                </div>
+                <div className="mt-sm flex items-center justify-between text-label-sm">
+                  <span className="text-text-muted">{upcoming.readiness}% readiness</span>
+                  <SoonButton variant="quiet" className="min-h-11 px-sm disabled:opacity-100">
+                    Configure test
+                    <Icon name="chevron_right" size="sm" />
+                  </SoonButton>
+                </div>
+              </>
+            ) : (
+              <div className="mt-sm">
+                <EmptyState title="No upcoming test" message="Set an exam date on a subject to track readiness." />
+              </div>
+            )}
           </Card>
         </div>
       </div>
@@ -922,7 +1017,7 @@ export function OverviewSection() {
         </div>
         <div className="mt-md overflow-x-auto">
           <div style={{ minWidth: chartDays.length > 7 ? chartDays.length * 48 : undefined }}>
-            <PointsChart days={chartDays} retention={retention} liveRetention={liveRetention} />
+            <PointsChart days={chartDays} liveRetention={liveRetention} />
           </div>
         </div>
         <div className="mt-sm flex flex-wrap items-center gap-md text-label-sm text-text-muted">
@@ -932,7 +1027,7 @@ export function OverviewSection() {
           </span>
           <span className="inline-flex items-center gap-xs">
             <span className="h-px w-md bg-primary" />
-            FSRS Retention ({live?.retentionPct ?? 90}%)
+            FSRS Retention ({live?.retentionPct != null ? `${live.retentionPct}%` : "—"})
           </span>
           {chartDays.some((day) => day.today) ? (
             <span className="inline-flex items-center gap-xs rounded-md border border-primary-border bg-primary-subtle px-sm py-xs font-semibold text-primary">
@@ -995,56 +1090,39 @@ export function OverviewSection() {
                 <h2 className="text-headline-sm font-bold text-foreground">Recent activity</h2>
                 <Icon name="history" size="sm" className="text-text-subtle" />
               </div>
-              <span className="text-label-sm text-text-muted">Synced with vault</span>
             </div>
             <div className="mt-md flex flex-col gap-md">
-              {activityOn && activityRows
-                ? activityRows.map((row) => {
-                    const visual = activityVisual(row.kind);
-                    return (
-                      <div key={`${row.kind}-${row.occurred_at}-${row.title}`} className="flex items-start gap-sm">
-                        <span
-                          className={`inline-flex h-logo w-logo shrink-0 items-center justify-center rounded-md border ${
-                            visual.iconTone === "review"
-                              ? "border-status-review-border bg-status-review-bg text-status-review"
-                              : "border-primary-border bg-primary-subtle text-primary"
-                          }`}
-                        >
-                          <Icon name={visual.icon} size="sm" />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-start justify-between gap-sm">
-                            <span className="min-w-0 truncate text-body-sm font-semibold text-foreground">{row.title}</span>
-                            <span className="shrink-0 text-label-sm text-text-muted">{formatWhen(row.occurred_at)}</span>
-                          </div>
-                          <p className="text-label-sm text-text-muted">{row.detail}</p>
-                        </div>
-                      </div>
-                    );
-                  })
-                : sample.activity.map((row) => (
-                    <div key={row.title} className="flex items-start gap-sm">
+              {!activityOn ? (
+                <p className="text-body-sm text-text-muted">Activity feed is not enabled.</p>
+              ) : activityRows == null ? (
+                <Loader label="Loading activity" />
+              ) : activityRows.length === 0 ? (
+                <EmptyState title="No activity" message="Recent study events will appear here." />
+              ) : (
+                activityRows.map((row) => {
+                  const visual = activityVisual(row.kind);
+                  return (
+                    <div key={`${row.kind}-${row.occurred_at}-${row.title}`} className="flex items-start gap-sm">
                       <span
                         className={`inline-flex h-logo w-logo shrink-0 items-center justify-center rounded-md border ${
-                          row.iconTone === "review"
+                          visual.iconTone === "review"
                             ? "border-status-review-border bg-status-review-bg text-status-review"
                             : "border-primary-border bg-primary-subtle text-primary"
                         }`}
                       >
-                        <Icon name={row.icon} size="sm" />
+                        <Icon name={visual.icon} size="sm" />
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start justify-between gap-sm">
                           <span className="min-w-0 truncate text-body-sm font-semibold text-foreground">{row.title}</span>
-                          <span className="shrink-0 text-label-sm text-text-muted">{row.when}</span>
+                          <span className="shrink-0 text-label-sm text-text-muted">{formatWhen(row.occurred_at)}</span>
                         </div>
-                        <p className="text-label-sm text-text-muted">
-                          {row.detail}{" "}
-                          {row.emphasis ? <strong className="font-semibold text-primary">{row.emphasis}</strong> : null}
-                        </p>
+                        <p className="text-label-sm text-text-muted">{row.detail}</p>
                       </div>
                     </div>
-                  ))}
+                  );
+                })
+              )}
             </div>
           </Card>
         </div>
@@ -1057,40 +1135,30 @@ export function OverviewSection() {
           </div>
           <p className="mt-xs text-body-sm text-text-muted">Gaps identified before upcoming final tests</p>
           <div className="mt-md flex flex-col gap-md">
-            {(live && live.weak.length > 0 ? live.weak : null)?.map((topic) => (
-              <div key={topic.id} className="flex items-start justify-between gap-sm border-b border-border pb-sm">
-                <div className="min-w-0">
-                  <p className="text-body-md font-semibold text-foreground">{topic.label}</p>
-                  <p className="text-label-sm text-text-muted">{topic.kind}</p>
-                  <Badge
-                    className="mt-xs rounded-md"
-                    tone={topic.recent_accuracy < 0.6 ? "weak" : "review"}
-                    label={`${Math.round(topic.recent_accuracy * 100)}% Accuracy`}
-                  />
-                </div>
-                <Button variant="secondary" className="shrink-0" onClick={() => void practiceTopic(topic)}>
-                  Practice
-                </Button>
-              </div>
-            )) ??
-              sample.weak.map((topic) => (
-                <div key={topic.title} className="flex items-start justify-between gap-sm border-b border-border pb-sm">
+            {live && live.weak.length > 0 ? (
+              live.weak.map((topic) => (
+                <div key={topic.id} className="flex items-start justify-between gap-sm border-b border-border pb-sm">
                   <div className="min-w-0">
-                    <p className="text-body-md font-semibold text-foreground">{topic.title}</p>
-                    <p className="text-label-sm text-text-muted">{topic.subject}</p>
-                    <Badge className="mt-xs rounded-md" tone={topic.tone} label={topic.accuracy} />
+                    <p className="text-body-md font-semibold text-foreground">{topic.label}</p>
+                    <p className="text-label-sm text-text-muted">{topic.kind}</p>
+                    <Badge
+                      className="mt-xs rounded-md"
+                      tone={topic.recent_accuracy < 0.6 ? "weak" : "review"}
+                      label={`${Math.round(topic.recent_accuracy * 100)}% Accuracy`}
+                    />
                   </div>
-                  <SoonButton variant="secondary" className="shrink-0 disabled:opacity-100">
+                  <Button variant="secondary" className="shrink-0" onClick={() => void practiceTopic(topic)}>
                     Practice
-                  </SoonButton>
+                  </Button>
                 </div>
-              ))}
+              ))
+            ) : (
+              <EmptyState title="No weak topics" message="Weak areas will show up after you answer questions." />
+            )}
           </div>
-          <p className="mt-sm text-right text-label-sm text-text-muted">
-            {live && live.weak.length > 0
-              ? `${live.weak.length} topics flagged`
-              : `${sample.weak.length} topics flagged`}
-          </p>
+          {live && live.weak.length > 0 ? (
+            <p className="mt-sm text-right text-label-sm text-text-muted">{live.weak.length} topics flagged</p>
+          ) : null}
           <p className="text-right text-label-sm text-text-subtle">Calculated from recent quiz responses</p>
         </Card>
       </div>

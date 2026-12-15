@@ -63,18 +63,14 @@ fn build_toc_nodes(
         let path = node.content.clone();
         let text = chapter_text_at(doc, &path).unwrap_or_default();
         let page_ref = path_to_string(&path);
-        topics.push(ParsedTopic {
-            title: node.label.clone(),
-            parent_index,
-            sections: if text.trim().is_empty() {
-                vec![]
-            } else {
-                vec![ParsedSection {
-                    text,
-                    page_ref: Some(page_ref),
-                }]
-            },
-        });
+        let mut topic = ParsedTopic::new(node.label.clone(), parent_index);
+        if !text.trim().is_empty() {
+            topic.sections.push(ParsedSection {
+                text,
+                page_ref: Some(page_ref),
+            });
+        }
+        topics.push(topic);
         if !node.children.is_empty() {
             build_toc_nodes(doc, &node.children, Some(idx), topics)?;
         }
@@ -116,14 +112,12 @@ fn size_based_chapters(doc: &mut EpubDoc<Cursor<Vec<u8>>>) -> Result<Vec<ParsedT
         if text.trim().is_empty() {
             continue;
         }
-        topics.push(ParsedTopic {
-            title: format!("Section {}", i + 1),
-            parent_index: None,
-            sections: vec![ParsedSection {
-                text,
-                page_ref: Some(path),
-            }],
+        let mut topic = ParsedTopic::new(format!("Section {}", i + 1), None);
+        topic.sections.push(ParsedSection {
+            text,
+            page_ref: Some(path),
         });
+        topics.push(topic);
     }
     Ok(topics)
 }

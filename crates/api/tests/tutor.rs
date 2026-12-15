@@ -6,7 +6,8 @@ use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use storage::{
-    LearningSettingsRepository, NewChunkRow, NewTopicRow, SourceRepository, SubjectRepository,
+    AiProviderRepository, LearningSettingsRepository, NewAiProvider, NewChunkRow, NewTopicRow,
+    SourceRepository, SubjectRepository,
 };
 use study_core::{FakeClock, LearningSettingsPatch, NewSource, TutorSettings};
 use tower::ServiceExt;
@@ -88,6 +89,8 @@ async fn topic(state: &api::AppState, chunks: usize) -> (String, String) {
                 parent_temp_index: None,
                 position: 0,
                 is_core: true,
+                role: study_core::TopicRole::Core,
+                include_in_study: true,
             }],
             &texts,
         )
@@ -116,6 +119,71 @@ async fn enable(state: &api::AppState) {
     state.store.set_install_flag("tutor_mode", true).await.unwrap();
 }
 
+async fn enable_mock_inference(state: &api::AppState) {
+    state
+        .store
+        .set_install_flag("inference_mode", true)
+        .await
+        .unwrap();
+    let provider = state
+        .store
+        .create_provider(NewAiProvider {
+            name: "Mock".into(),
+            kind: "mock".into(),
+            base_url: None,
+            api_key: None,
+            chat_model: "mock-chat".into(),
+            embedding_model: "mock-embed".into(),
+            embedding_dimensions: 32,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .set_inference_mode("byok", Some(provider.id.as_str()))
+        .await
+        .unwrap();
+}
+
+fn tutor_answer_json(
+    action_id: &str,
+    step: u64,
+    question_id: &str,
+    question: &Value,
+    correct: bool,
+) -> String {
+    let kind = question
+        .get("kind")
+        .and_then(|value| value.as_str())
+        .unwrap_or("written");
+    if kind == "mcq" {
+        json!({
+            "action_id": action_id,
+            "expected_step": step,
+            "question_id": question_id,
+            "selected_option": if correct { "Option A" } else { "Option B" },
+        })
+        .to_string()
+    } else {
+        let answer = if correct {
+            question
+                .get("stem")
+                .and_then(|value| value.as_str())
+                .and_then(|stem| stem.lines().last())
+                .unwrap_or("Passage 0 explains idea 0 with a distinct fact about rivers and maps.")
+        } else {
+            "unrelated wrong answer"
+        };
+        json!({
+            "action_id": action_id,
+            "expected_step": step,
+            "question_id": question_id,
+            "answer_text": answer,
+        })
+        .to_string()
+    }
+}
+
 #[tokio::test]
 async fn tutor_flag_off_is_404() {
     let (app, _, _) = app().await;
@@ -134,6 +202,7 @@ async fn tutor_flag_off_is_404() {
 async fn tutor_flow_checks_gate_cap_idle_and_chat() {
     let (app, state, clock) = app().await;
     enable(&state).await;
+    enable_mock_inference(&state).await;
     LearningSettingsRepository::update_user_patch(&state.store, patch_tutor(2, 5, 7))
         .await
         .unwrap();
@@ -221,19 +290,20 @@ async fn tutor_flow_checks_gate_cap_idle_and_chat() {
     step = checked["step"].as_u64().unwrap();
     let checks_before = checked["checks_served"].as_u64().unwrap();
 
+    let missed_question = checked["pending_check"]["question"].clone();
     let (status, missed) = send(
         &app,
         Request::builder()
             .method("POST")
             .uri(format!("/tutor/sessions/{id}/answer"))
             .header("content-type", "application/json")
-            .body(Body::from(
-                json!({
-                    "action_id":"miss","expected_step":step,"question_id":question_id,
-                    "selected_option":"Not in the notes"
-                })
-                .to_string(),
-            ))
+            .body(Body::from(tutor_answer_json(
+                "miss",
+                step,
+                &question_id,
+                &missed_question,
+                false,
+            )))
             .unwrap(),
     )
     .await;
@@ -278,19 +348,14 @@ async fn tutor_flow_checks_gate_cap_idle_and_chat() {
     assert_eq!(status, StatusCode::OK);
     let q2 = two["pending_check"]["question"]["id"].as_str().unwrap();
     step = two["step"].as_u64().unwrap();
+    let q2_question = two["pending_check"]["question"].clone();
     let (status, passed) = send(
         &app,
         Request::builder()
             .method("POST")
             .uri(format!("/tutor/sessions/{id}/answer"))
             .header("content-type", "application/json")
-            .body(Body::from(
-                json!({
-                    "action_id":"ok","expected_step":step,"question_id":q2,
-                    "selected_option":"From the notes"
-                })
-                .to_string(),
-            ))
+            .body(Body::from(tutor_answer_json("ok", step, q2, &q2_question, true)))
             .unwrap(),
     )
     .await;
@@ -337,19 +402,14 @@ async fn tutor_flow_checks_gate_cap_idle_and_chat() {
     assert_eq!(status, StatusCode::OK);
     let q3 = b["pending_check"]["question"]["id"].as_str().unwrap();
     step = b["step"].as_u64().unwrap();
+    let q3_question = b["pending_check"]["question"].clone();
     let (status, dup) = send(
         &app,
         Request::builder()
             .method("POST")
             .uri(format!("/tutor/sessions/{id}/answer"))
             .header("content-type", "application/json")
-            .body(Body::from(
-                json!({
-                    "action_id":"dup","expected_step":step,"question_id":q3,
-                    "selected_option":"From the notes"
-                })
-                .to_string(),
-            ))
+            .body(Body::from(tutor_answer_json("dup", step, q3, &q3_question, true)))
             .unwrap(),
     )
     .await;
@@ -390,19 +450,20 @@ async fn tutor_flow_checks_gate_cap_idle_and_chat() {
     assert_eq!(status, StatusCode::OK);
     let q4 = d["pending_check"]["question"]["id"].as_str().unwrap();
     step = d["step"].as_u64().unwrap();
+    let q4_question = d["pending_check"]["question"].clone();
     let (status, _) = send(
         &app,
         Request::builder()
             .method("POST")
             .uri(format!("/tutor/sessions/{id}/answer"))
             .header("content-type", "application/json")
-            .body(Body::from(
-                json!({
-                    "action_id":"newday","expected_step":step,"question_id":q4,
-                    "selected_option":"From the notes"
-                })
-                .to_string(),
-            ))
+            .body(Body::from(tutor_answer_json(
+                "newday",
+                step,
+                q4,
+                &q4_question,
+                true,
+            )))
             .unwrap(),
     )
     .await;
@@ -520,6 +581,7 @@ async fn tutor_flow_checks_gate_cap_idle_and_chat() {
 async fn tutor_gate_fail_and_pass() {
     let (app, state, _) = app().await;
     enable(&state).await;
+    enable_mock_inference(&state).await;
     LearningSettingsRepository::update_user_patch(&state.store, patch_tutor(2, 75, 7))
         .await
         .unwrap();
@@ -574,19 +636,14 @@ async fn tutor_gate_fail_and_pass() {
     assert_eq!(status, StatusCode::OK);
     let q = b["pending_check"]["question"]["id"].as_str().unwrap();
     step = b["step"].as_u64().unwrap();
+    let gate_question = b["pending_check"]["question"].clone();
     let (status, passed) = send(
         &app,
         Request::builder()
             .method("POST")
             .uri(format!("/tutor/sessions/{id}/answer"))
             .header("content-type", "application/json")
-            .body(Body::from(
-                json!({
-                    "action_id":"pass","expected_step":step,"question_id":q,
-                    "selected_option":"From the notes"
-                })
-                .to_string(),
-            ))
+            .body(Body::from(tutor_answer_json("pass", step, q, &gate_question, true)))
             .unwrap(),
     )
     .await;
@@ -595,6 +652,7 @@ async fn tutor_gate_fail_and_pass() {
     assert_eq!(passed["needs_review"], false);
     assert!(passed["application_question"]["id"].is_string());
     let app_q = passed["application_question"]["id"].as_str().unwrap();
+    let app_question = passed["application_question"].clone();
     step = passed["step"].as_u64().unwrap();
     let (status, done) = send(
         &app,
@@ -602,18 +660,40 @@ async fn tutor_gate_fail_and_pass() {
             .method("POST")
             .uri(format!("/tutor/sessions/{id}/answer"))
             .header("content-type", "application/json")
-            .body(Body::from(
-                json!({
-                    "action_id":"app","expected_step":step,"question_id":app_q,
-                    "selected_option":"From the notes"
-                })
-                .to_string(),
-            ))
+            .body(Body::from(tutor_answer_json("app", step, app_q, &app_question, true)))
             .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(done["phase"], "topic_done");
+}
+
+#[tokio::test]
+async fn tutor_go_deeper_uses_source_not_canned_template() {
+    let (app, state, _) = app().await;
+    enable(&state).await;
+    let (subject_id, topic_id) = topic(&state, 1).await;
+    let (status, session) = send(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/tutor/sessions")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"subject_id": subject_id, "topic_id": topic_id}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let id = session["session_id"].as_str().unwrap();
+    let step = session["step"].as_u64().unwrap();
+    let (status, deeper) = act(&app, id, "go_deeper", "deep", step).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = deeper["current_chunk"]["text"].as_str().unwrap_or("");
+    assert!(!text.contains("replication alone is not enough"));
+    assert!(text.contains("AI explanations unavailable"));
+    assert!(text.contains("Passage 0"));
 }
 
 #[tokio::test]
@@ -683,6 +763,8 @@ async fn tutor_empty_source_is_supplemented() {
                 parent_temp_index: None,
                 position: 0,
                 is_core: false,
+                role: study_core::TopicRole::Core,
+                include_in_study: true,
             }],
             &[],
         )

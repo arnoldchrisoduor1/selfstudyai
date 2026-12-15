@@ -14,7 +14,8 @@ use storage::{
     TutorSessionRow, TutorTopicRunRow, UsageEventRepository,
 };
 use study_core::{
-    new_id, tutor, CognitiveLevel, NewQuestion, Question, QuestionKind, ATTEMPT_SOURCE_TUTOR,
+    new_id, tutor, CognitiveLevel, CognitiveMix, GroundingMode, NewQuestion, Question,
+    QuestionKind, ATTEMPT_SOURCE_TUTOR, PROMPT_VERSION,
 };
 use study_core::tutor::{TutorAction, TutorEffect, TutorPhase, TutorProvenance, TutorSessionState};
 
@@ -26,6 +27,9 @@ use crate::phase4;
 use crate::state::AppState;
 
 const INTERRUPT_NOTE: &str = "stream interrupted";
+const AI_UNAVAILABLE_NOTE: &str =
+    "AI explanations unavailable — add a provider in Settings";
+const TUTOR_RECALL_PROMPT_VERSION: &str = "tutor-check-recall";
 
 #[derive(Debug, Deserialize)]
 pub struct StartTutorBody {
@@ -143,12 +147,30 @@ pub async fn list_sessions(
     let rows = state.store.list_tutor_sessions(&user, 50).await?;
     let mut out = Vec::new();
     for row in rows {
+        let topic_title = state
+            .store
+            .get_topic(&row.topic_id)
+            .await?
+            .map(|t| t.title)
+            .unwrap_or_else(|| "Topic".into());
+        let (outline_step, outline_total) = parse_state(&row)
+            .ok()
+            .map(|m| {
+                (
+                    m.run.current_outline_index.saturating_add(1),
+                    m.run.outline.len().max(1),
+                )
+            })
+            .unwrap_or((1, 1));
         out.push(json!({
             "id": row.id,
             "subject_id": row.subject_id,
             "topic_id": row.topic_id,
+            "topic_title": topic_title,
             "run_id": row.run_id,
             "step": row.step,
+            "outline_step": outline_step,
+            "outline_total": outline_total,
             "ended_at": row.ended_at,
             "credit_blocked": row.credit_blocked,
             "last_activity_at": row.last_activity_at,
@@ -167,6 +189,7 @@ pub async fn act(
     let user = user_id(state, headers).await;
     let row = load(state, id, &user).await?;
     let mut machine = parse_state(&row)?;
+    sync_model_mode(state, &mut machine).await;
     if machine.last_action_id.as_deref() == Some(body.action_id.as_str()) {
         return view(state, &row, true).await;
     }
@@ -221,7 +244,8 @@ pub async fn answer(
     require_flag(state).await?;
     let user = user_id(state, headers).await;
     let row = load(state, id, &user).await?;
-    let machine = parse_state(&row)?;
+    let mut machine = parse_state(&row)?;
+    sync_model_mode(state, &mut machine).await;
     if machine.last_action_id.as_deref() == Some(body.action_id.as_str()) {
         return view(state, &row, true).await;
     }
@@ -253,6 +277,11 @@ pub async fn answer(
         resolved.settings.rating_thresholds.again_below,
     )
     .map_err(|_| ApiError::Conflict)?;
+    next.model_mode = model_mode(state).await;
+    let skip_fsrs = question
+        .prompt_version
+        .as_deref()
+        .is_some_and(|v| v == TUTOR_RECALL_PROMPT_VERSION);
     let attempt_effect = effects.iter().find_map(|e| match e {
         TutorEffect::RecordAttempt {
             covers_chunk_id,
@@ -298,18 +327,20 @@ pub async fn answer(
                 provenance.as_str(),
             )
             .await?;
-        record_learning_outcome(
-            state,
-            &attempt,
-            &question,
-            &resolved,
-            false,
-            true,
-            None,
-            true,
-            Some(max_points),
-        )
-        .await?;
+        if !skip_fsrs {
+            record_learning_outcome(
+                state,
+                &attempt,
+                &question,
+                &resolved,
+                false,
+                true,
+                None,
+                true,
+                Some(max_points),
+            )
+            .await?;
+        }
     }
     apply_effects(
         state,
@@ -406,7 +437,9 @@ pub async fn chat(
     require_flag(state).await?;
     let user = user_id(state, headers).await;
     let row = load(state, id, &user).await?;
-    let machine = parse_state(&row)?;
+    let mut machine = parse_state(&row)?;
+    sync_model_mode(state, &mut machine).await;
+    save_machine(state, &row, &machine).await?;
     if row.credit_blocked || machine.ended_at.is_some() {
         return Err(ApiError::PaymentRequired("session credit cap"));
     }
@@ -484,6 +517,7 @@ async fn apply_effects(
     user: &Option<String>,
     settings: &tutor::TutorSettings,
 ) -> Result<(), ApiError> {
+    sync_model_mode(state, machine).await;
     for effect in effects {
         match effect {
             TutorEffect::ServeChunk { depth, .. } if *depth > 0 => {
@@ -561,9 +595,174 @@ async fn make_check_question(
     application: bool,
     user: &Option<String>,
 ) -> Result<Question, ApiError> {
-    charge(state, row, &machine.model_mode, user).await?;
+    let mode = model_mode(state).await;
+    charge(state, row, &mode, user).await?;
+    if mode == "template" {
+        return make_recall_check(
+            state,
+            row,
+            covers_chunk_id,
+            provenance,
+            application,
+            machine,
+        )
+        .await;
+    }
+    if let Ok(question) = make_ai_check(
+        state,
+        row,
+        machine,
+        covers_chunk_id,
+        provenance,
+        application,
+        user,
+        &mode,
+    )
+    .await
+    {
+        return Ok(question);
+    }
+    make_recall_check(
+        state,
+        row,
+        covers_chunk_id,
+        provenance,
+        application,
+        machine,
+    )
+    .await
+}
+
+async fn make_recall_check(
+    state: &AppState,
+    row: &TutorSessionRow,
+    covers_chunk_id: &str,
+    provenance: TutorProvenance,
+    application: bool,
+    machine: &TutorSessionState,
+) -> Result<Question, ApiError> {
     let resolved = get_resolved_settings(state, Some(&row.subject_id)).await?;
-    let level = if application {
+    let level = check_cognitive_level(machine, application, &resolved);
+    let passage = chunk_text_for(state, &row.id, covers_chunk_id)
+        .await?
+        .unwrap_or_else(|| "the lesson".into());
+    let stem = if application {
+        format!(
+            "Apply what you learned: in one or two sentences, explain the main idea of this passage.\n\n{}",
+            first_words(&passage, 40)
+        )
+    } else {
+        format!(
+            "In your own words, what is the main idea of this passage?\n\n{}",
+            first_words(&passage, 40)
+        )
+    };
+    let model_answer = first_words(&passage, 24);
+    let citations = citation_value(provenance, covers_chunk_id);
+    let created = state
+        .store
+        .create_question(
+            NewQuestion {
+                subject_id: row.subject_id.clone(),
+                source_id: None,
+                topic_id: Some(row.topic_id.clone()),
+                kind: QuestionKind::Written.as_str().to_owned(),
+                cognitive_level: level.to_owned(),
+                stem,
+                options: None,
+                correct_option: None,
+                model_answer: Some(model_answer),
+                explanation: Some("Short free recall from the passage you just read.".into()),
+                grounding: "notes".into(),
+                citations,
+                is_gold: false,
+                gold_status: "none".into(),
+                status: "active".into(),
+                generated_by: Some("tutor-recall".into()),
+                prompt_version: Some(TUTOR_RECALL_PROMPT_VERSION.into()),
+            }
+            .normalized()
+            .map_err(ApiError::Invalid)?,
+        )
+        .await?;
+    let _ = CognitiveLevel::parse(level);
+    Ok(created)
+}
+
+async fn make_ai_check(
+    state: &AppState,
+    row: &TutorSessionRow,
+    machine: &TutorSessionState,
+    covers_chunk_id: &str,
+    provenance: TutorProvenance,
+    application: bool,
+    _user: &Option<String>,
+    mode: &str,
+) -> Result<Question, ApiError> {
+    let (source_chunk_id, chunk_text, source_id) =
+        source_chunk_for_outline(state, &row.id, covers_chunk_id).await?;
+    let topic = state
+        .store
+        .get_topic(&row.topic_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let (provider, provider_label, _, reservation) =
+        phase4::resolve_mode_provider(state, None).await?;
+    let resolved = get_resolved_settings(state, Some(&row.subject_id)).await?;
+    let level = check_cognitive_level(machine, application, &resolved);
+    let request = questions::GenerateRequest {
+        subject_id: row.subject_id.clone(),
+        grounding: GroundingMode::Notes,
+        burst_size: 1,
+        mix: CognitiveMix::default(),
+        chunks: vec![questions::ChunkContext {
+            id: source_chunk_id,
+            text: chunk_text,
+            topic_id: row.topic_id.clone(),
+            source_id,
+            is_core_topic: topic.is_core,
+        }],
+        topic_query: Some(topic.title),
+        existing_stems: Vec::new(),
+        dedupe_threshold: 0.9,
+        provider_label,
+        propose_gold_for_core: false,
+        include_mcq: true,
+        include_written: true,
+    };
+    let generated = questions::generate_burst(provider, None, request)
+        .await
+        .map_err(|_| ApiError::Upstream("tutor check generation failed".into()))?;
+    if let Some(res) = reservation {
+        let reference = format!("tutor-check:{}", row.id);
+        if let Err(err) = state.store.settle_reservation(&res, 1, &reference).await {
+            let _ = state.store.release_reservation(&res).await;
+            return Err(err.into());
+        }
+    }
+    let mut question = generated
+        .questions
+        .into_iter()
+        .next()
+        .ok_or(ApiError::Upstream("tutor check generation empty".into()))?
+        .normalized()
+        .map_err(ApiError::Invalid)?;
+    question.topic_id = Some(row.topic_id.clone());
+    question.generated_by = Some(format!("tutor-{mode}"));
+    question.prompt_version = Some(PROMPT_VERSION.into());
+    if question.citations.is_null() {
+        question.citations = citation_value(provenance, covers_chunk_id);
+    }
+    let created = state.store.create_question(question).await?;
+    Ok(created)
+}
+
+fn check_cognitive_level(
+    machine: &TutorSessionState,
+    application: bool,
+    resolved: &study_core::ResolvedLearningSettings,
+) -> &'static str {
+    if application {
         let escalated = tutor::next_cognitive_level(
             machine.run.last_check_score,
             resolved.settings.rating_thresholds.again_below,
@@ -582,51 +781,37 @@ async fn make_check_question(
             resolved.settings.rating_thresholds.hard_below,
             resolved.settings.rating_thresholds.good_below,
         )
-    };
-    let snippet = chunk_text_for(state, &row.id, covers_chunk_id)
-        .await?
-        .unwrap_or_else(|| "the lesson".into());
-    let snippet = first_words(&snippet, 12);
-    let stem = if application {
-        format!("Apply this idea: {snippet}")
-    } else {
-        format!("{level} check: {snippet}")
-    };
-    let citations = citation_value(provenance, covers_chunk_id);
-    let gold_status = "none";
-    let created = state
-        .store
-        .create_question(
-            NewQuestion {
-                subject_id: row.subject_id.clone(),
-                source_id: None,
-                topic_id: Some(row.topic_id.clone()),
-                kind: QuestionKind::Mcq.as_str().to_owned(),
-                cognitive_level: level.to_owned(),
-                stem,
-                options: Some(json!([
-                    "From the notes",
-                    "Not in the notes",
-                    "Unrelated",
-                    "Skip this"
-                ])),
-                correct_option: Some("From the notes".into()),
-                model_answer: None,
-                explanation: Some(format!("Grounded on {covers_chunk_id}.")),
-                grounding: "notes".into(),
-                citations,
-                is_gold: false,
-                gold_status: gold_status.into(),
-                status: "active".into(),
-                generated_by: Some(format!("tutor-{}", machine.model_mode)),
-                prompt_version: Some("tutor-template-1".into()),
-            }
-            .normalized()
-            .map_err(ApiError::Invalid)?,
-        )
-        .await?;
-    let _ = CognitiveLevel::parse(level);
-    Ok(created)
+    }
+}
+
+async fn source_chunk_for_outline(
+    state: &AppState,
+    session_id: &str,
+    outline_id: &str,
+) -> Result<(String, String, String), ApiError> {
+    let chunks = state.store.list_tutor_chunks(session_id).await?;
+    let outline_chunk = chunks
+        .iter()
+        .find(|c| c.id == outline_id)
+        .or_else(|| chunks.iter().find(|c| c.outline_index == 0));
+    let outline_chunk = outline_chunk.ok_or(ApiError::Invalid("outline chunk missing"))?;
+    let citation: Value =
+        serde_json::from_str(&outline_chunk.citation_json).unwrap_or(Value::Null);
+    let source_chunk_id = citation
+        .get("chunk_ids")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or(outline_id)
+        .to_owned();
+    if let Some(chunk) = state.store.get_chunk(&source_chunk_id).await? {
+        return Ok((chunk.id, chunk.text, chunk.source_id));
+    }
+    Ok((
+        source_chunk_id.clone(),
+        outline_chunk.text.clone(),
+        String::new(),
+    ))
 }
 
 fn citation_value(provenance: TutorProvenance, covers_chunk_id: &str) -> Value {
@@ -782,34 +967,37 @@ fn first_words(text: &str, n: u32) -> String {
     words.into_iter().take(n as usize).collect::<Vec<_>>().join(" ")
 }
 
-fn template_deeper(base: &str, depth: u32) -> String {
-    let focus = first_words(base, 24);
-    format!(
-        "Deeper look ({depth}). Focus on this part: {focus}\n\n\
-         Why it matters: copies on more than one machine let the system keep serving when a single node dies. \
-         That only works if failover, promotion, and health checks are designed in — replication alone is not enough.\n\n\
-         Still grounded in the passage: {base}"
-    )
+fn ai_unavailable_source_text(base: &str) -> String {
+    format!("{AI_UNAVAILABLE_NOTE}\n\n{base}")
 }
 
-fn template_reteach(base: &str) -> String {
-    let focus = first_words(base, 20);
-    format!(
-        "Another way to see it: think of the same notebook kept in several desks. \
-         If one desk is empty or broken, you still read from another. \
-         That is the availability idea behind: {focus}\n\n\
-         Full passage for reference:\n{base}"
-    )
+fn step_title_from_text(text: &str, index: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return format!("Step {}", index + 1);
+    }
+    let first_sentence = trimmed
+        .split(['.', '!', '?'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+    let words: Vec<&str> = first_sentence.split_whitespace().collect();
+    let excerpt = if words.len() > 10 {
+        format!("{}…", words[..10].join(" "))
+    } else if first_sentence.len() > 4 {
+        first_sentence.to_owned()
+    } else {
+        first_words(trimmed, 8)
+    };
+    if excerpt.len() < 4 {
+        format!("Step {}: {}", index + 1, first_words(trimmed, 8))
+    } else {
+        excerpt
+    }
 }
 
-fn template_chat_reply_text(lesson: &str, question: &str) -> String {
-    let focus = first_words(lesson, 30);
-    format!(
-        "From this step's lesson: {focus}\n\n\
-         About your question (“{question}”): the line about needing failure handling means \
-         replication copies data, but the system must still detect outages and fail over. \
-         Without that machinery, spare copies do not keep the service up by themselves."
-    )
+async fn sync_model_mode(state: &AppState, machine: &mut TutorSessionState) {
+    machine.model_mode = model_mode(state).await;
 }
 
 fn tutor_system_prompt(task: &str) -> String {
@@ -828,9 +1016,10 @@ async fn tutor_ai_or_template(
     machine: &TutorSessionState,
     system: &str,
     user_content: &str,
-    fallback: String,
+    base_passage: &str,
 ) -> Result<String, ApiError> {
-    if machine.model_mode == "template" {
+    let fallback = ai_unavailable_source_text(base_passage);
+    if model_mode(state).await == "template" {
         return Ok(fallback);
     }
     let (provider, provider_label, chat_model, reservation) =
@@ -875,7 +1064,7 @@ async fn tutor_ai_or_template(
             if let Some(res) = reservation {
                 let _ = state.store.release_reservation(&res).await;
             }
-            tracing::warn!(error = %err, "tutor provider failed; template fallback");
+            tracing::warn!(error = %err, "tutor provider failed; using source passage");
             Ok(fallback)
         }
     }
@@ -892,14 +1081,7 @@ async fn generate_deeper(
         "Go one conceptual step deeper on the same idea. Keep it tied to the passage. Short paragraphs.",
     );
     let user = format!("Depth level: {depth}\n\n{wrapped}");
-    tutor_ai_or_template(
-        state,
-        machine,
-        &system,
-        &user,
-        template_deeper(base, depth),
-    )
-    .await
+    tutor_ai_or_template(state, machine, &system, &user, base).await
 }
 
 async fn generate_reteach(
@@ -911,7 +1093,7 @@ async fn generate_reteach(
     let system = tutor_system_prompt(
         "Explain the same idea differently: new structure or analogy, same facts. Do not reverse or scramble the text.",
     );
-    tutor_ai_or_template(state, machine, &system, &wrapped, template_reteach(base)).await
+    tutor_ai_or_template(state, machine, &system, &wrapped, base).await
 }
 
 async fn template_chat_reply(
@@ -926,14 +1108,7 @@ async fn template_chat_reply(
         "Answer the learner's question about the current lesson step. Be direct and conversational.",
     );
     let user = format!("{wrapped}\n\nLearner question:\n{text}");
-    tutor_ai_or_template(
-        state,
-        machine,
-        &system,
-        &user,
-        template_chat_reply_text(&lesson, text),
-    )
-    .await
+    tutor_ai_or_template(state, machine, &system, &user, &lesson).await
 }
 
 async fn current_text(
@@ -1005,7 +1180,18 @@ fn grade_question(question: &Question, body: &AnswerBody) -> Result<(f64, Value,
 
 async fn view(state: &AppState, row: &TutorSessionRow, replayed: bool) -> Result<Value, ApiError> {
     let machine = parse_state(row)?;
+    let effective_mode = model_mode(state).await;
+    let topic_title = state
+        .store
+        .get_topic(&row.topic_id)
+        .await?
+        .map(|t| t.title)
+        .unwrap_or_else(|| "Topic".into());
     let chunks = state.store.list_tutor_chunks(&row.id).await?;
+    let text_by_outline: std::collections::HashMap<String, String> = chunks
+        .iter()
+        .map(|c| (c.id.clone(), c.text.clone()))
+        .collect();
     let messages = state.store.list_tutor_messages(&row.id).await?;
     let current = chunks
         .iter()
@@ -1037,6 +1223,9 @@ async fn view(state: &AppState, row: &TutorSessionRow, replayed: bool) -> Result
         "phase": phase_name(machine.run.phase),
         "subject_id": row.subject_id,
         "topic_id": row.topic_id,
+        "topic_title": topic_title,
+        "model_mode": effective_mode,
+        "ai_available": effective_mode != "template",
         "run_id": machine.run.run_id,
         "needs_review": machine.run.needs_review,
         "credit_blocked": row.credit_blocked,
@@ -1048,11 +1237,15 @@ async fn view(state: &AppState, row: &TutorSessionRow, replayed: bool) -> Result
         "checks_served": machine.run.checks_served,
         "replayed": replayed,
         "suggest_move_on": machine.last_effects.iter().any(|e| matches!(e, TutorEffect::SuggestMoveOn { .. })),
-        "outline": machine.run.outline.iter().enumerate().map(|(index, chunk)| json!({
-            "id": chunk.id,
-            "index": index,
-            "provenance": chunk.provenance.as_str(),
-        })).collect::<Vec<_>>(),
+        "outline": machine.run.outline.iter().enumerate().map(|(index, chunk)| {
+            let text = text_by_outline.get(&chunk.id).map(String::as_str).unwrap_or("");
+            json!({
+                "id": chunk.id,
+                "index": index,
+                "title": step_title_from_text(text, index),
+                "provenance": chunk.provenance.as_str(),
+            })
+        }).collect::<Vec<_>>(),
         "current_chunk": current.map(|c| json!({
             "id": c.id,
             "text": c.text,
@@ -1138,7 +1331,7 @@ async fn weak_or_first_topic(
     }
     let sources = state.store.list_sources(Some(subject_id)).await?;
     for source in sources {
-        let topics = state.store.list_topics(&source.id).await?;
+        let topics = state.store.list_topics(&source.id, true).await?;
         if let Some(topic) = topics.into_iter().next() {
             return Ok(topic.id);
         }

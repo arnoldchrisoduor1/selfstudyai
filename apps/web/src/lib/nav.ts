@@ -1,19 +1,19 @@
 export interface NavItem {
   href: string;
   label: string;
+  /** Sidebar section heading (Learn, Practice, …). Omitted for top-level items. */
+  group?: string;
 }
 
 export const basePath = process.env.NEXT_PUBLIC_BASE_PATH || "";
 
 export const navItems: NavItem[] = [
-  { href: `${basePath}/overview/`, label: "Overview" },
+  { href: `${basePath}/overview/`, label: "Home" },
   { href: `${basePath}/subjects/`, label: "Subjects" },
-  { href: `${basePath}/sources/`, label: "Library" },
-  { href: `${basePath}/quizzes/`, label: "Quizzes" },
-  { href: `${basePath}/study/`, label: "Reviews" },
-  { href: `${basePath}/tutor/`, label: "Tutor" },
-  { href: `${basePath}/tests/`, label: "Final Tests" },
-  { href: `${basePath}/analytics/`, label: "Analytics" },
+  { href: `${basePath}/tutor/`, label: "Tutor", group: "Learn" },
+  { href: `${basePath}/quizzes/`, label: "Quizzes", group: "Practice" },
+  { href: `${basePath}/study/`, label: "Reviews", group: "Practice" },
+  { href: `${basePath}/tests/`, label: "Final tests", group: "Assess" },
+  { href: `${basePath}/analytics/`, label: "Analytics", group: "Progress" },
   { href: `${basePath}/settings/`, label: "Settings" },
-  { href: `${basePath}/dev/components/`, label: "Components" },
 ];

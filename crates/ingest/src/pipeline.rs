@@ -2,12 +2,23 @@ use crate::chunk::chunk_document;
 use crate::error::IngestError;
 use crate::meta::{document_meta, DocumentMeta};
 use crate::parser::{parser_for, PdfParser};
+use crate::section_classify::classify_document_topics;
 use crate::types::ChunkDraft;
+use study_core::TopicRole;
+
+#[derive(Debug, Clone)]
+pub struct TopicDraft {
+    pub title: String,
+    pub parent_index: Option<usize>,
+    pub is_core: bool,
+    pub role: TopicRole,
+    pub include_in_study: bool,
+}
 
 #[derive(Debug)]
 pub struct PipelineResult {
     pub title: String,
-    pub topics: Vec<(String, Option<usize>, bool)>,
+    pub topics: Vec<TopicDraft>,
     pub chunks: Vec<ChunkDraft>,
     pub metadata: DocumentMeta,
 }
@@ -31,7 +42,7 @@ fn run_pipeline_inner(
         parser_for(file_name)
     }
     .ok_or_else(|| IngestError::UnsupportedFormat(file_name.to_string()))?;
-    let (doc, metadata) = if file_name.to_ascii_lowercase().ends_with(".pdf") {
+    let (mut doc, metadata) = if file_name.to_ascii_lowercase().ends_with(".pdf") {
         PdfParser.parse_with_metadata(bytes, file_name)?
     } else {
         (
@@ -39,11 +50,18 @@ fn run_pipeline_inner(
             document_meta(bytes, file_name),
         )
     };
+    classify_document_topics(&mut doc.topics);
     let chunks = chunk_document(&doc, 500, 50);
     let topics = doc
         .topics
         .iter()
-        .map(|t| (t.title.clone(), t.parent_index, false))
+        .map(|t| TopicDraft {
+            title: t.title.clone(),
+            parent_index: t.parent_index,
+            is_core: t.is_core,
+            role: t.role,
+            include_in_study: t.include_in_study,
+        })
         .collect();
     Ok(PipelineResult {
         title: doc.title,

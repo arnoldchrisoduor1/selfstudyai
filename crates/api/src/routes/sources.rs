@@ -205,8 +205,7 @@ pub async fn delete_one(
     if !deleted {
         return Err(ApiError::NotFound);
     }
-    let dir = state.files_dir.join(&id);
-    let _ = tokio::fs::remove_dir_all(dir).await;
+    let _ = state.blob.remove_tree(&id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

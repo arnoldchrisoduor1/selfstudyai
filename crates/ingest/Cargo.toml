@@ -7,10 +7,12 @@ publish.workspace = true
 description = "Document parsing and chunking for study sources."
 
 [dependencies]
+study_core = { path = "../core", package = "core" }
 thiserror = { workspace = true }
 sha2 = "0.10"
 hex = "0.4"
-pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe", "image_latest"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 lopdf = "0.36"
 epub = "2.1"
 zip = { version = "2", default-features = false, features = ["deflate"] }

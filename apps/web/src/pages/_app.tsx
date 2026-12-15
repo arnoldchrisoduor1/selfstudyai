@@ -53,13 +53,14 @@ export default function App({ Component, pageProps }: AppProps) {
     ...item,
     icon: <NavIcon href={item.href} basePath={basePath} />,
     current: item.href === currentHref,
+    group: item.group,
     badge: item.href.endsWith("/study/") && due !== null && due > 0 ? String(due) : undefined,
   }));
 
   return (
     <div className={`${sans.variable} ${mono.variable} min-h-screen bg-background font-sans text-foreground`}>
       <ToastProvider>
-        <AppShell title="Self-Study AI" items={items} header={<ShellTopBar />}>
+        <AppShell title="Self-Study AI" items={items} header={<ShellTopBar dueToday={due} />}>
           <Component {...pageProps} />
         </AppShell>
       </ToastProvider>

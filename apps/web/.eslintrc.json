@@ -1,3 +1,16 @@
 {
-  "extends": "next/core-web-vitals"
+  "extends": "next/core-web-vitals",
+  "rules": {
+    "no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "group": ["@/lib/placeholders", "@/lib/placeholders/*"],
+            "message": "Placeholder modules were removed. Use live API data or EmptyState."
+          }
+        ]
+      }
+    ]
+  }
 }

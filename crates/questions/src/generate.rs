@@ -110,6 +110,8 @@ pub async fn generate_burst(
         }
     };
 
+    parsed.retain(|item| !is_meta_book_stem(&item.stem));
+
     // Align to requested burst size if model returned extras/short.
     parsed.truncate(request.burst_size);
 
@@ -163,6 +165,19 @@ pub async fn generate_burst(
         questions,
         partial_error,
     })
+}
+
+pub fn is_meta_book_stem(stem: &str) -> bool {
+    let lower = stem.to_ascii_lowercase();
+    lower.contains("isbn")
+        || lower.contains("author of")
+        || lower.contains("according to the preface")
+        || lower.contains("according to the notes")
+        || lower.contains("according to the passage")
+        || lower.contains("second edition of hands-on")
+        || lower.contains("who is the author")
+        || lower.contains("publisher")
+        || lower.contains("o'reilly")
 }
 
 fn cycle_kinds(n: usize, include_mcq: bool, include_written: bool) -> Vec<QuestionKind> {

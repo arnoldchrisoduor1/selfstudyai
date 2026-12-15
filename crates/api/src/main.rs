@@ -14,22 +14,6 @@ async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
 
     let config = Config::from_env()?;
-    let seed = std::env::args().any(|arg| arg == "--seed");
-    let prepared_seed = if seed {
-        if let Err(message) = api::seed::refuse_if_production(&config.app_env) {
-            eprintln!("{message}");
-            std::process::exit(1);
-        }
-        match api::seed::prepare_file(&api::seed::fixture_path()) {
-            Ok(prepared) => Some(prepared),
-            Err(message) => {
-                eprintln!("{message}");
-                std::process::exit(1);
-            }
-        }
-    } else {
-        None
-    };
     init_tracing(&config.app_env);
     config.log_summary();
 
@@ -39,29 +23,9 @@ async fn main() -> anyhow::Result<()> {
     let store = storage::connect_with_clock(&config.database_url, clock).await?;
     store.ping().await?;
     api::sweep(&store).await;
+    api::cleanup::run_startup_cleanup(&store).await;
     ensure_initial_provider(&store).await?;
     enable_all_flags(&store).await?;
-    if let Some(prepared) = prepared_seed {
-        match api::seed::apply(&store, prepared).await {
-            Ok(counts) => {
-                println!(
-                    "profiles={} subjects={} sources={} questions={}",
-                    counts.profiles, counts.subjects, counts.sources, counts.questions
-                );
-            }
-            Err(message) => {
-                eprintln!("{message}");
-                std::process::exit(1);
-            }
-        }
-        match api::seed::ensure_tutor_topics(&store).await {
-            Ok(created) => println!("tutor_topics_created={created}"),
-            Err(message) => {
-                eprintln!("{message}");
-                std::process::exit(1);
-            }
-        }
-    }
 
     let state = AppState::with_scheduler(
         store,

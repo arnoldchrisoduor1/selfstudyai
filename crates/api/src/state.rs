@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use learning::{FsrsScheduler, Scheduler};
-use storage::Store;
+use storage::{open_blob_store, BlobStore, Store};
 use study_core::{Clock, FakeClock};
 use tokio::sync::Mutex;
 
@@ -19,6 +19,7 @@ pub struct AppState {
     pub fake_clock: Option<Arc<FakeClock>>,
     pub scheduler: Arc<dyn Scheduler>,
     pub files_dir: PathBuf,
+    pub blob: Arc<dyn BlobStore>,
     pub max_upload_bytes: usize,
     pub default_provider_setting_key: Arc<str>,
     /// Serialize burst generation per session (React Strict Mode double-fetch).
@@ -60,12 +61,15 @@ impl AppState {
         let secure = std::env::var("APP_ENV")
             .map(|v| v == "production")
             .unwrap_or(false);
+        let blob = open_blob_store(files_dir.clone())
+            .unwrap_or_else(|err| panic!("blob store: {err}"));
         Self {
             store,
             clock,
             fake_clock,
             scheduler,
             files_dir,
+            blob,
             max_upload_bytes,
             default_provider_setting_key: Arc::from("default_ai_provider_id"),
             burst_locks: Arc::new(Mutex::new(HashMap::new())),

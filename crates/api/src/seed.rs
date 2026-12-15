@@ -55,17 +55,19 @@ pub fn prepare(bytes: &[u8], file_name: &str) -> Result<LocalSeed, String> {
         .topics
         .iter()
         .enumerate()
-        .map(|(position, (title, parent, is_core))| NewTopicRow {
-            title: title.clone(),
-            parent_temp_index: *parent,
+        .map(|(position, row)| NewTopicRow {
+            title: row.title.clone(),
+            parent_temp_index: row.parent_index,
             position: position as i32,
-            is_core: *is_core,
+            is_core: row.is_core,
+            role: row.role,
+            include_in_study: row.include_in_study,
         })
         .collect();
     let headings: Vec<String> = pipeline
         .topics
         .iter()
-        .map(|(title, _, _)| title.clone())
+        .map(|row| row.title.clone())
         .collect();
     let questions = demo_questions(&headings, &cite)?;
     Ok(LocalSeed {

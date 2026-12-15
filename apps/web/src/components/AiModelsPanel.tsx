@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Badge } from "@self-study/ui/Badge";
 import { Button } from "@self-study/ui/Button";
 import { Card } from "@self-study/ui/Card";
+import { EmptyState } from "@self-study/ui/EmptyState";
 import { Icon } from "@self-study/ui/Icon";
 import { Loader } from "@self-study/ui/Loader";
 import { useToast } from "@self-study/ui/useToast";
@@ -27,8 +28,6 @@ import {
   type InferenceModeView,
   type QuestionSettings,
 } from "@/lib/api-client";
-import { settingsPlaceholder } from "@/lib/placeholders/settings";
-
 type Mode = "local" | "byo" | "cloud";
 
 const MODES: { id: Mode; title: string; badge: string; detail: string; icon: string }[] = [
@@ -155,7 +154,7 @@ export function AiModelsPanel() {
   if (loading) return <Loader label="Loading model settings" />;
 
   const dirty = mode !== savedMode || grounding !== savedGrounding;
-  const usage = creditsPlanOn || (ledger && ledger.length) ? null : settingsPlaceholder.usage;
+  const ledgerRows = ledger ?? [];
 
   async function buyCredits() {
     setBuying(true);
@@ -327,12 +326,11 @@ export function AiModelsPanel() {
           <div>
             <div className="flex items-center gap-sm">
               <h3 className="font-heading text-headline-sm text-foreground">Available Cloud Credits</h3>
-              <Badge
-                label={creditsPlanOn && plan?.tier ? plan.tier : settingsPlaceholder.creditPlan}
-                tone="strong"
-              />
+              {creditsPlanOn && plan?.tier ? <Badge label={plan.tier} tone="strong" /> : null}
             </div>
-            <p className="font-heading text-headline-md text-foreground">{credits ?? settingsPlaceholder.credits} credits</p>
+            <p className="font-heading text-headline-md text-foreground">
+              {credits != null ? `${credits} credits` : "—"}
+            </p>
             {creditsPlanOn ? (
               <>
                 {plan?.reset_at ? (
@@ -341,15 +339,12 @@ export function AiModelsPanel() {
                 <p className="text-body-sm text-text-muted">
                   Auto-reload: {plan?.auto_reload?.enabled ? "on" : "off"}
                 </p>
-                {credits ? <p className="text-body-sm text-text-muted">Live available balance.</p> : null}
+                {credits != null ? <p className="text-body-sm text-text-muted">Live available balance.</p> : null}
               </>
+            ) : credits != null ? (
+              <p className="text-body-sm text-text-muted">Live available balance.</p>
             ) : (
-              <>
-                <p className="text-body-sm text-text-muted">
-                  {credits ? "Live available balance." : settingsPlaceholder.creditReset}
-                </p>
-                <p className="text-body-sm text-text-muted">{settingsPlaceholder.creditDetail}</p>
-              </>
+              <p className="text-body-sm text-text-muted">Credits balance is unavailable.</p>
             )}
           </div>
           <div className="flex flex-wrap gap-sm">
@@ -418,39 +413,40 @@ export function AiModelsPanel() {
             Export CSV
           </Button>
         </div>
-        <div className="min-w-0 overflow-x-auto">
-          <div className="flex min-w-[32rem] flex-col gap-sm">
-            <div className="grid grid-cols-4 gap-sm text-label-sm uppercase tracking-wide text-text-muted">
-              <span>Date</span>
-              <span>Task</span>
-              <span>Details</span>
-              <span>Credits</span>
+        {ledgerRows.length === 0 ? (
+          <EmptyState
+            title="No credit activity"
+            message="Purchases and usage will appear here after your credits plan is active."
+            icon="receipt_long"
+          />
+        ) : (
+          <div className="min-w-0 overflow-x-auto">
+            <div className="flex min-w-[32rem] flex-col gap-sm">
+              <div className="grid grid-cols-4 gap-sm text-label-sm uppercase tracking-wide text-text-muted">
+                <span>Date</span>
+                <span>Task</span>
+                <span>Details</span>
+                <span>Credits</span>
+              </div>
+              {ledgerRows.map((row) => (
+                <div key={row.id} className="grid grid-cols-4 gap-sm text-body-sm">
+                  <span className="text-text-muted">
+                    {new Date(row.created_at).toLocaleDateString("en-US", {
+                      month: "short",
+                      day: "numeric",
+                      year: "numeric",
+                    })}
+                  </span>
+                  <span className="text-foreground">{creditsPlanOn && row.title ? row.title : row.kind}</span>
+                  <span className="truncate text-text-muted">
+                    {creditsPlanOn && row.detail != null ? row.detail : (row.reference ?? "—")}
+                  </span>
+                  <span className={row.amount > 0 ? "text-status-strong" : "text-foreground"}>{row.amount}</span>
+                </div>
+              ))}
             </div>
-            {usage
-              ? usage.map((row) => (
-                  <div key={row.task} className="grid grid-cols-4 gap-sm text-body-sm">
-                    <span className="text-text-muted">{row.date}</span>
-                    <span className="text-foreground">{row.task}</span>
-                    <span className="truncate text-text-muted">{row.detail}</span>
-                    <span className={row.tone === "strong" ? "text-status-strong" : "text-foreground"}>{row.credits}</span>
-                  </div>
-                ))
-              : ledger?.map((row) => (
-                  <div key={row.id} className="grid grid-cols-4 gap-sm text-body-sm">
-                    <span className="text-text-muted">
-                      {new Date(row.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
-                    </span>
-                    <span className="text-foreground">{creditsPlanOn && row.title ? row.title : row.kind}</span>
-                    <span className="truncate text-text-muted">
-                      {creditsPlanOn && row.detail != null
-                        ? row.detail
-                        : row.reference ?? "—"}
-                    </span>
-                    <span className={row.amount > 0 ? "text-status-strong" : "text-foreground"}>{row.amount}</span>
-                  </div>
-                ))}
           </div>
-        </div>
+        )}
       </Card>
 
       <Card className="flex flex-col items-start justify-between gap-sm p-md sm:flex-row sm:items-center">

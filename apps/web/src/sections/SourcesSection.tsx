@@ -6,6 +6,7 @@ import { Badge } from "@self-study/ui/Badge";
 import { Button } from "@self-study/ui/Button";
 import { Card } from "@self-study/ui/Card";
 import { Checkbox } from "@self-study/ui/Checkbox";
+import { EmptyState } from "@self-study/ui/EmptyState";
 import { ErrorState } from "@self-study/ui/ErrorState";
 import { FileDropzone } from "@self-study/ui/FileDropzone";
 import { Icon } from "@self-study/ui/Icon";
@@ -13,6 +14,7 @@ import { Input } from "@self-study/ui/Input";
 import { PageHeader } from "@self-study/ui/PageHeader";
 import { ProgressBar } from "@self-study/ui/ProgressBar";
 import { SearchInput } from "@self-study/ui/SearchInput";
+import { Skeleton } from "@self-study/ui/Skeleton";
 import { Select } from "@self-study/ui/Select";
 import { useToast } from "@self-study/ui/useToast";
 
@@ -45,9 +47,8 @@ import {
 } from "@/lib/api-client";
 import { getDeviceId } from "@/lib/device-id";
 import { basePath } from "@/lib/nav";
-import { libraryPlaceholder } from "@/lib/placeholders/library";
-
 const PAGE_SIZE = 6;
+const UPLOAD_HINT = "PDF, EPUB, Markdown and text · size limit set by the server";
 
 type FormatFilter = "all" | "pdf" | "epub" | "md" | "slides";
 
@@ -117,7 +118,6 @@ function updatedLabel(iso: string): string {
 export function SourcesSection() {
   const router = useRouter();
   const { push } = useToast();
-  const sample = libraryPlaceholder;
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
   const [cardsBySource, setCardsBySource] = useState<Record<string, number>>({});
@@ -143,6 +143,7 @@ export function SourcesSection() {
   const [fsrsNote, setFsrsNote] = useState<string | null>(null);
   const [autoTune, setAutoTune] = useState(false);
   const [summary, setSummary] = useState<LibrarySummary | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
   const [syncOn, setSyncOn] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
 
@@ -179,13 +180,28 @@ export function SourcesSection() {
               if (!cancelled) setFsrsNote(null);
             });
         }
-        if (!on) return;
-        return librarySummary().then((row) => {
-          if (!cancelled) setSummary(row);
-        });
+        if (!on) {
+          setSummary(null);
+          setSummaryLoading(false);
+          return;
+        }
+        setSummaryLoading(true);
+        return librarySummary()
+          .then((row) => {
+            if (!cancelled) setSummary(row);
+          })
+          .catch(() => {
+            if (!cancelled) setSummary(null);
+          })
+          .finally(() => {
+            if (!cancelled) setSummaryLoading(false);
+          });
       })
       .catch(() => {
-        if (!cancelled) setMetaOn(false);
+        if (!cancelled) {
+          setMetaOn(false);
+          setSummaryLoading(false);
+        }
       });
     return () => {
       cancelled = true;
@@ -388,15 +404,34 @@ export function SourcesSection() {
     return <ErrorState title="Library unavailable" message="The API did not respond." onRetry={() => setReloadKey((value) => value + 1)} />;
   }
 
+  const statColumns = metaOn ? "min-[1018px]:grid-cols-4" : "min-[1018px]:grid-cols-3";
+  const libraryEmpty = sources.length === 0;
+
+  if (status === "loading") {
+    return (
+      <section className="flex w-full min-w-0 flex-col gap-lg" data-testid="sources-page">
+        <Skeleton className="h-4 w-40" />
+        <Skeleton className="h-11 w-full max-w-2xl" />
+        <div className={`grid grid-cols-1 gap-md sm:grid-cols-2 ${statColumns}`}>
+          {Array.from({ length: metaOn ? 4 : 3 }).map((_, index) => (
+            <Skeleton key={index} className="h-28 rounded-lg" />
+          ))}
+        </div>
+        <Skeleton className="h-48 rounded-lg" />
+        <Skeleton className="h-64 rounded-lg" />
+      </section>
+    );
+  }
+
   return (
     <section className="flex w-full min-w-0 flex-col gap-lg" data-testid="sources-page">
       <p className="text-label-sm text-text-muted">
-        Workspace / Library
+        All materials
         {newest ? <span className="ml-sm">{updatedLabel(newest)}</span> : null}
       </p>
       <PageHeader
-        title="Course Material & Library"
-        description="All uploaded course syllabi, textbooks, research papers, and notes organized by subject."
+        title="All materials"
+        description="Every file across subjects. Upload inside a subject workspace for a focused view."
         actions={
           <Button onClick={() => document.getElementById("library-upload")?.scrollIntoView({ block: "center" })}>
             <Icon name="upload_file" size="sm" />
@@ -405,7 +440,7 @@ export function SourcesSection() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-md sm:grid-cols-2 min-[1018px]:grid-cols-4">
+      <div className={`grid grid-cols-1 gap-md sm:grid-cols-2 ${statColumns}`}>
         <Card className="rounded-lg p-md shadow-sm">
           <p className="text-label-sm font-semibold uppercase tracking-wide text-text-muted">Files</p>
           <p className="mt-sm text-headline-md font-bold text-foreground">{sources.length}</p>
@@ -418,27 +453,46 @@ export function SourcesSection() {
         </Card>
         <Card className="rounded-lg p-md shadow-sm">
           <p className="text-label-sm font-semibold uppercase tracking-wide text-text-muted">Concepts</p>
-          <p className="mt-sm text-headline-md font-bold text-foreground">{concepts ?? 0}</p>
+          <p className="mt-sm text-headline-md font-bold text-foreground">{concepts ?? "—"}</p>
           <p className="mt-xs text-label-sm text-text-muted">Extracted from materials</p>
         </Card>
-        <Card className="rounded-lg p-md shadow-sm">
-          <p className="text-label-sm font-semibold uppercase tracking-wide text-text-muted">Storage</p>
-          <p className="mt-sm text-headline-md font-bold text-foreground">
-            {metaOn && summary ? formatBytes(summary.storage_used) : sample.storage}
-          </p>
-          <p className="mt-xs text-label-sm text-text-muted">
-            {metaOn && summary ? `of ${formatBytes(summary.storage_quota)}` : sample.storageDetail}
-          </p>
-        </Card>
+        {metaOn ? (
+          <Card className="rounded-lg p-md shadow-sm">
+            <p className="text-label-sm font-semibold uppercase tracking-wide text-text-muted">Storage</p>
+            {summaryLoading ? (
+              <Skeleton className="mt-sm h-9 w-24" />
+            ) : summary ? (
+              <>
+                <p className="mt-sm text-headline-md font-bold text-foreground">{formatBytes(summary.storage_used)}</p>
+                <p className="mt-xs text-label-sm text-text-muted">Used in workspace</p>
+              </>
+            ) : (
+              <p className="mt-sm text-body-sm text-text-muted">Storage usage unavailable</p>
+            )}
+          </Card>
+        ) : null}
       </div>
 
-      <div>
-        <div className="mb-sm flex items-center justify-between gap-sm">
-          <h2 className="text-headline-sm font-bold text-foreground">Core Curriculum Textbooks</h2>
-          <span className="text-label-sm text-text-muted">{featured.length} primary reference works</span>
+      {libraryEmpty ? (
+        <div className="flex flex-col gap-md">
+          <EmptyState
+            title="No materials yet"
+            message="Upload a book, syllabus, or notes to start building your library."
+            data-testid="library-empty"
+          />
+          <Button onClick={() => document.getElementById("library-upload")?.scrollIntoView({ block: "center" })}>
+            <Icon name="upload_file" size="sm" />
+            Upload a book
+          </Button>
         </div>
-        <div className="grid grid-cols-1 gap-md md:grid-cols-3">
-          {featured.map((source) => (
+      ) : (
+        <div>
+          <div className="mb-sm flex items-center justify-between gap-sm">
+            <h2 className="text-headline-sm font-bold text-foreground">Recent materials</h2>
+            <span className="text-label-sm text-text-muted">{featured.length} most recent uploads</span>
+          </div>
+          <div className="grid grid-cols-1 gap-md md:grid-cols-3">
+            {featured.map((source) => (
             <Card key={source.id} className="rounded-lg p-md shadow-sm">
               <div className="flex items-center justify-between gap-sm">
                 <Badge label={subjectName(source.subject_id)} tone="stable" className="rounded-md" />
@@ -454,8 +508,9 @@ export function SourcesSection() {
               </div>
             </Card>
           ))}
+          </div>
         </div>
-      </div>
+      )}
 
       <Card id="library-upload" className="rounded-lg border-dashed p-lg shadow-sm">
         <div className="flex flex-col gap-md">
@@ -468,7 +523,7 @@ export function SourcesSection() {
           />
           <FileDropzone
             label="Add material"
-            hint={sample.uploadHint}
+            hint={UPLOAD_HINT}
             accept={stagesOn ? ".md,.txt,.pdf,.epub,.docx,.png,.jpg,.jpeg" : ".md,.txt,.pdf,.epub"}
             onFile={onFile}
             disabled={!uploadSubjectId}
@@ -613,7 +668,7 @@ export function SourcesSection() {
           <span>
             Showing {filtered.length === 0 ? 0 : safePage * PAGE_SIZE + 1}-{Math.min(filtered.length, safePage * PAGE_SIZE + PAGE_SIZE)} of {filtered.length} documents
             {" · "}
-            {fsrsOn && fsrsNote ? fsrsNote : sample.fsrsFooter}
+            {fsrsOn && fsrsNote ? fsrsNote : null}
             {fsrsOn ? (
               <Checkbox
                 label="Auto-tune"
@@ -647,84 +702,73 @@ export function SourcesSection() {
         </div>
       </Card>
 
-      <div className="grid grid-cols-1 gap-lg min-[1018px]:grid-cols-2">
+      <div className={`grid grid-cols-1 gap-lg ${syncOn ? "min-[1018px]:grid-cols-2" : ""}`}>
         <Card className="rounded-lg p-md shadow-sm">
           <div className="flex items-center justify-between gap-sm">
             <h2 className="text-headline-sm font-bold text-foreground">Subjects breakdown</h2>
             <span className="text-label-sm text-text-muted">{breakdown.length} Subjects</span>
           </div>
           <div className="mt-md flex flex-col gap-sm">
-            {breakdown.map((row) => (
-              <div key={row.id}>
-                <div className="flex items-center justify-between text-body-sm">
-                  <span className="font-semibold text-foreground">{row.name}</span>
-                  <span className="text-text-muted">
-                    {row.files} files · {row.cards} cards
-                  </span>
+            {breakdown.length > 0 ? (
+              breakdown.map((row) => (
+                <div key={row.id}>
+                  <div className="flex items-center justify-between text-body-sm">
+                    <span className="font-semibold text-foreground">{row.name}</span>
+                    <span className="text-text-muted">
+                      {row.files} files · {row.cards} cards
+                    </span>
+                  </div>
+                  <div className="mt-xs h-sm overflow-hidden rounded-full bg-surface-dim">
+                    <div className="h-full rounded-full bg-primary" style={{ width: `${(row.cards / maxCards) * 100}%` }} />
+                  </div>
                 </div>
-                <div className="mt-xs h-sm overflow-hidden rounded-full bg-surface-dim">
-                  <div className="h-full rounded-full bg-primary" style={{ width: `${(row.cards / maxCards) * 100}%` }} />
-                </div>
-              </div>
-            ))}
+              ))
+            ) : (
+              <p className="text-body-sm text-text-muted">Upload materials to see a per-subject breakdown.</p>
+            )}
           </div>
           <Button variant="quiet" className="mt-md w-full" onClick={() => void router.push(`${basePath}/subjects/new/`)}>
             <Icon name="add" size="sm" />
             Register new subject
           </Button>
         </Card>
-        <Card className="rounded-lg p-md shadow-sm">
-          <div className="flex items-center justify-between gap-sm">
-            <h2 className="text-headline-sm font-bold text-foreground">Backup & sync</h2>
-            {syncOn ? (
-              syncStatus?.last_sync_at ? (
-                <Badge label="Up to date" tone="strong" className="rounded-md" />
-              ) : null
-            ) : (
-              <Badge label="Up to date" tone="strong" className="rounded-md" />
-            )}
-          </div>
-          {syncOn ? (
-            <>
-              {syncStatus?.message ? (
-                <p className="mt-sm text-body-sm text-text-muted">{syncStatus.message}</p>
-              ) : null}
-              <p className="mt-sm text-body-sm text-foreground">
-                {syncStatus?.last_sync_at ?? "Not synced yet"}
-              </p>
-              {syncStatus?.devices != null ? (
-                <p className="text-label-sm text-text-muted">{syncStatus.devices.length} devices synced</p>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <p className="mt-sm text-body-sm text-text-muted">{sample.backupBody}</p>
-              <p className="mt-sm text-body-sm text-foreground">Not synced yet</p>
-              <p className="mt-sm text-body-sm font-semibold text-foreground">{sample.encryption}</p>
-              <p className="text-label-sm text-text-muted">{sample.encryptionDetail}</p>
-              <p className="mt-sm text-body-sm font-semibold text-foreground">{sample.devices}</p>
-              <p className="text-label-sm text-text-muted">{sample.devicesDetail}</p>
-            </>
-          )}
-          <p className="text-label-sm text-text-muted">All {sources.length} documents and card decks indexed</p>
-          <Button
-            variant="secondary"
-            className="mt-md"
-            onClick={() => {
-              const deviceId = getDeviceId();
-              void syncPush({ device_id: deviceId, records: [] })
-                .then(() => syncPull({ device_id: deviceId, limit: 100 }))
-                .then(() => {
-                  push("Synced", "success");
-                  if (syncOn) return getSyncStatus().then((row) => setSyncStatus(row));
-                })
-                .catch(() => push("Sign in to sync", "error"));
-            }}
-          >
-            <Icon name="sync" size="sm" />
-            Sync now
-          </Button>
-        </Card>
+        {syncOn ? (
+          <Card className="rounded-lg p-md shadow-sm">
+            <div className="flex items-center justify-between gap-sm">
+              <h2 className="text-headline-sm font-bold text-foreground">Backup & sync</h2>
+              {syncStatus?.last_sync_at ? (
+                <Badge label="Synced" tone="strong" className="rounded-md" />
+              ) : (
+                <Badge label="Not synced" tone="weak" className="rounded-md" />
+              )}
+            </div>
+            {syncStatus?.message ? (
+              <p className="mt-sm text-body-sm text-text-muted">{syncStatus.message}</p>
+            ) : null}
+            <p className="mt-sm text-body-sm text-foreground">{syncStatus?.last_sync_at ?? "Not synced yet"}</p>
+            {syncStatus?.devices != null ? (
+              <p className="text-label-sm text-text-muted">{syncStatus.devices.length} devices on this account</p>
+            ) : null}
+            <p className="text-label-sm text-text-muted">{sources.length} documents in this library</p>
+            <Button
+              variant="secondary"
+              className="mt-md"
+              onClick={() => {
+                const deviceId = getDeviceId();
+                void syncPush({ device_id: deviceId, records: [] })
+                  .then(() => syncPull({ device_id: deviceId, limit: 100 }))
+                  .then(() => {
+                    push("Synced", "success");
+                    return getSyncStatus().then((row) => setSyncStatus(row));
+                  })
+                  .catch(() => push("Sign in to sync", "error"));
+              }}
+            >
+              <Icon name="sync" size="sm" />
+              Sync now
+            </Button>
+          </Card>
+        ) : null}
       </div>
     </section>
   );

@@ -28,7 +28,7 @@ async function topicWithChunks(request: APIRequestContext, title: string, count:
       }
     }
   }
-  throw new Error(`missing seeded topic ${title}. Run: cargo run -p api -- --seed`);
+  throw new Error(`missing topic ${title} with at least ${count} chunks in the API database`);
 }
 
 async function setCheckEvery(request: APIRequestContext, every: number) {

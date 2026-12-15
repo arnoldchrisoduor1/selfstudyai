@@ -130,6 +130,8 @@ impl Store {
                 title: Set(row.title.clone()),
                 position: Set(row.position),
                 is_core: Set(row.is_core),
+                role: Set(row.role.as_str().to_owned()),
+                include_in_study: Set(row.include_in_study),
                 user_id,
                 version,
                 deleted_at,
@@ -239,7 +241,7 @@ impl Store {
         if passages.is_empty() {
             return Err(StorageError::Invalid("topic needs a passage"));
         }
-        let existing = self.list_topics(source_id).await?;
+        let existing = self.list_topics(source_id, false).await?;
         if existing.iter().any(|topic| topic.title == title) {
             return Ok(false);
         }
@@ -255,6 +257,8 @@ impl Store {
             title: Set(title.to_owned()),
             position: Set(position),
             is_core: Set(true),
+            role: Set(study_core::TopicRole::Core.as_str().to_owned()),
+            include_in_study: Set(true),
             user_id,
             version,
             deleted_at,

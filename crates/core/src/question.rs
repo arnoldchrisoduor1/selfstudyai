@@ -839,4 +839,4 @@ pub const SETTING_COGNITIVE_MIX: &str = "question_cognitive_mix";
 pub const SETTING_GROUNDING_MODE: &str = "question_default_grounding_mode";
 pub const SETTING_WEB_SEARCH_PROVIDER: &str = "default_web_search_provider_id";
 pub const SETTING_DEDUPE_THRESHOLD: &str = "question_dedupe_threshold";
-pub const PROMPT_VERSION: &str = "qgen-v1";
+pub const PROMPT_VERSION: &str = "qgen-v2";

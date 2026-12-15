@@ -904,6 +904,41 @@ impl MigrationTrait for Migration008Phase2 {
     }
 }
 
+pub struct Migration013TopicStudyFlags;
+
+impl MigrationName for Migration013TopicStudyFlags {
+    fn name(&self) -> &str {
+        "m20251215_013_topic_study_flags"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration013TopicStudyFlags {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            ALTER TABLE topics ADD COLUMN role TEXT NOT NULL DEFAULT 'core';
+            ALTER TABLE topics ADD COLUMN include_in_study INTEGER NOT NULL DEFAULT 1;
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            ALTER TABLE topics DROP COLUMN include_in_study;
+            ALTER TABLE topics DROP COLUMN role;
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
 pub struct Migrator;
 
 #[async_trait::async_trait]
@@ -922,6 +957,7 @@ impl MigratorTrait for Migrator {
             Box::new(Migration010Phase4),
             Box::new(Migration011Phase5),
             Box::new(Migration012Tutor),
+            Box::new(Migration013TopicStudyFlags),
         ]
     }
 }

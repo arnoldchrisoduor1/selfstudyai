@@ -2,7 +2,7 @@ import { Button } from "./Button";
 import { StatusChip } from "./StatusChip";
 import { cn } from "./cn";
 
-export type SyncDisplayState = "synced" | "syncing" | "offline" | "error";
+export type SyncDisplayState = "synced" | "syncing" | "offline" | "error" | "local";
 
 export interface SyncStatusChipProps {
   state: SyncDisplayState;
@@ -17,6 +17,7 @@ const labels: Record<SyncDisplayState, string> = {
   syncing: "Syncing",
   offline: "Offline",
   error: "Sync error",
+  local: "Local",
 };
 
 const tones: Record<SyncDisplayState, "neutral" | "accent" | "danger"> = {
@@ -24,6 +25,7 @@ const tones: Record<SyncDisplayState, "neutral" | "accent" | "danger"> = {
   syncing: "neutral",
   offline: "neutral",
   error: "danger",
+  local: "neutral",
 };
 
 export function SyncStatusChip({ state, message, onRetry, className, ...props }: SyncStatusChipProps) {

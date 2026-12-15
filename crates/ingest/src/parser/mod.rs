@@ -9,7 +9,7 @@ use crate::types::{ParsedDocument, ParsedSection, ParsedTopic};
 
 pub use epub::EpubParser;
 pub use markdown::MarkdownParser;
-pub use pdf::PdfParser;
+pub use pdf::{render_page_png, PdfParser};
 pub use txt::TxtParser;
 
 pub trait Parser: Send + Sync {
@@ -97,10 +97,10 @@ pub(crate) fn single_section_topic(
 ) -> ParsedDocument {
     ParsedDocument {
         title: title.clone(),
-        topics: vec![ParsedTopic {
-            title,
-            parent_index: None,
-            sections: vec![ParsedSection { text, page_ref }],
-        }],
+        topics: {
+            let mut topic = ParsedTopic::new(title, None);
+            topic.sections.push(ParsedSection { text, page_ref });
+            vec![topic]
+        },
     }
 }

@@ -6,6 +6,7 @@ import { Button } from "@self-study/ui/Button";
 import { EmptyState } from "@self-study/ui/EmptyState";
 import { ErrorState } from "@self-study/ui/ErrorState";
 import { FeedbackPanel } from "@self-study/ui/FeedbackPanel";
+import { SourceSnippet } from "@self-study/ui/SourceSnippet";
 import { Loader } from "@self-study/ui/Loader";
 import { OptionList } from "@self-study/ui/OptionList";
 import { QuestionCard } from "@self-study/ui/QuestionCard";
@@ -27,6 +28,7 @@ import {
   type RatingIntervals,
 } from "@/lib/api-client";
 import { setActiveSessionId } from "@/lib/active-session";
+import { useChunkSourceSnippet } from "@/hooks/useChunkSourceSnippet";
 
 export interface StudySessionSectionProps {
   sessionId: string;
@@ -49,6 +51,8 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
   const [startedAt, setStartedAt] = useState(() => Date.now());
   const [ratingsOn, setRatingsOn] = useState(false);
   const [intervals, setIntervals] = useState<RatingIntervals | null>(null);
+  const feedbackChunkId = feedback?.question.citations?.chunk_ids?.[0] ?? null;
+  const sourceSnippet = useChunkSourceSnippet(feedbackChunkId);
 
   const loadBurst = useCallback(() => {
     setStatus("loading");
@@ -93,6 +97,8 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
   }, [burst, feedback, activeId, unanswered]);
 
   const answeredCount = localAnswered.length;
+  const quizTotal = burst?.session.burst_size ?? burst?.questions.length ?? 0;
+  const quizOverallCurrent = answeredCount;
 
   useEffect(() => {
     if (!ratingsOn || !current || feedback) {
@@ -181,6 +187,21 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
     }
   }
 
+  useEffect(() => {
+    if (!current || feedback || current.kind !== "mcq") return;
+    const question = current;
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement) return;
+      const choices = Array.isArray(question.options) ? question.options : [];
+      if (event.key >= "1" && event.key <= "9") {
+        const index = Number(event.key) - 1;
+        if (index < choices.length) setSelected(choices[index] ?? null);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [current, feedback]);
+
   if (status === "loading") return <Loader label="Loading questions" />;
   if (status === "error") {
     return (
@@ -228,10 +249,13 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
   const options = Array.isArray(current.options) ? current.options : [];
 
   return (
-    <section className="flex max-w-3xl flex-col gap-lg" data-testid="study-session">
+    <section className="flex w-full max-w-3xl flex-col gap-lg" data-testid="study-session">
       <BurstProgress
         current={Math.min(answeredCount, burst.questions.length)}
         total={burst.questions.length}
+        overallCurrent={quizOverallCurrent}
+        overallTotal={quizTotal > 1 ? quizTotal : undefined}
+        showStepDots={quizTotal > 1 && quizTotal <= 20}
         data-testid="burst-progress"
       />
       <QuestionCard
@@ -305,6 +329,14 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
               feedback.attempt.graded_by !== "manual_override" ? onOverride : undefined
             }
             data-testid="feedback-panel"
+          />
+          <SourceSnippet
+            anchor={sourceSnippet.anchor}
+            anchorLoading={sourceSnippet.anchorLoading}
+            imageUrl={sourceSnippet.imageUrl}
+            imageLoading={sourceSnippet.imageLoading}
+            imageError={sourceSnippet.imageError}
+            data-testid="quiz-source-snippet"
           />
           <div className="flex flex-wrap gap-md">
             <Button

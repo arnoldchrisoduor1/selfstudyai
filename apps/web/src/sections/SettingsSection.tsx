@@ -19,8 +19,6 @@ import { StudyFsrsPanel } from "@/components/StudyFsrsPanel";
 import { useSettings } from "@/hooks/useSettings";
 import { getDashboard, getLearningSettings } from "@/lib/api-client";
 import { basePath } from "@/lib/nav";
-import { settingsPlaceholder } from "@/lib/placeholders/settings";
-
 const NAV: { id: string; label: string; sr?: string; icon: string; crumb: string }[] = [
   { id: "general", label: "General", icon: "tune", crumb: "General" },
   { id: "study", label: "Study (FSRS)", sr: "Learning", icon: "school", crumb: "Study (FSRS)" },
@@ -128,7 +126,7 @@ export function SettingsSection() {
         </div>
         <span className="inline-flex items-center gap-xs text-label-sm text-status-strong">
           <span className="h-sm w-sm rounded-full bg-status-strong" />
-          {name} · {due ?? 28} reviews due today
+          {name} · {due != null ? `${due} reviews due today` : "Due count unavailable"}
         </span>
       </header>
 
@@ -166,7 +164,7 @@ export function SettingsSection() {
                 Your memory model calculates optimal recall dates based on actual recall intervals.
               </p>
               <p className="text-label-sm text-text-muted">
-                Cycle updated: {cycle ?? settingsPlaceholder.cycleUpdated}
+                Cycle updated: {cycle ?? "—"}
               </p>
             </Card>
           ) : null}

@@ -1,3 +1,4 @@
+pub mod cleanup;
 pub mod config;
 mod auth_context;
 mod auth_util;
@@ -19,6 +20,7 @@ mod routes;
 pub mod learning_services;
 pub mod seed;
 pub mod services;
+mod source_pages;
 mod state;
 mod tenant_scope;
 mod url_fetch;

@@ -5,7 +5,7 @@ use sea_orm::{
 };
 use study_core::{
     AiProvider, Chunk, NewAiProvider, NewSource, SearchHit, SearchQuery, Source, Topic,
-    UpdateAiProvider, UpdateTopic,
+    TopicRole, UpdateAiProvider, UpdateTopic,
 };
 
 use crate::entities::{ai_provider, chunk, source, topic};
@@ -49,6 +49,7 @@ fn source_from(model: source::Model) -> Source {
 }
 
 fn topic_from(model: topic::Model) -> Topic {
+    let role = TopicRole::parse(&model.role).unwrap_or(TopicRole::Core);
     Topic {
         id: model.id,
         source_id: model.source_id,
@@ -56,6 +57,8 @@ fn topic_from(model: topic::Model) -> Topic {
         title: model.title,
         position: model.position,
         is_core: model.is_core,
+        role,
+        include_in_study: model.include_in_study,
         created_at: model.created_at,
         updated_at: model.updated_at,
     }
@@ -107,6 +110,8 @@ pub struct NewTopicRow {
     pub parent_temp_index: Option<usize>,
     pub position: i32,
     pub is_core: bool,
+    pub role: TopicRole,
+    pub include_in_study: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -148,7 +153,11 @@ pub trait SourceRepository: Send + Sync {
 
 #[async_trait]
 pub trait TopicRepository: Send + Sync {
-    async fn list_topics(&self, source_id: &str) -> Result<Vec<Topic>, StorageError>;
+    async fn list_topics(
+        &self,
+        source_id: &str,
+        study_only: bool,
+    ) -> Result<Vec<Topic>, StorageError>;
     async fn get_topic(&self, id: &str) -> Result<Option<Topic>, StorageError>;
     async fn update_topic(
         &self,
@@ -416,6 +425,8 @@ impl SourceRepository for Store {
                 title: Set(row.title.clone()),
                 position: Set(row.position),
                 is_core: Set(row.is_core),
+                role: Set(row.role.as_str().to_owned()),
+                include_in_study: Set(row.include_in_study),
                 created_at: Set(stamp.clone()),
                 updated_at: Set(stamp.clone()),
                 ..Default::default()
@@ -469,11 +480,19 @@ impl SourceRepository for Store {
 
 #[async_trait]
 impl TopicRepository for Store {
-    async fn list_topics(&self, source_id: &str) -> Result<Vec<Topic>, StorageError> {
-        let rows = topic::Entity::find()
+    async fn list_topics(
+        &self,
+        source_id: &str,
+        study_only: bool,
+    ) -> Result<Vec<Topic>, StorageError> {
+        let mut query = topic::Entity::find()
             .filter(topic::Column::SourceId.eq(source_id))
             .filter(user_id_condition(topic::Column::UserId))
-            .filter(not_deleted(topic::Column::DeletedAt))
+            .filter(not_deleted(topic::Column::DeletedAt));
+        if study_only {
+            query = query.filter(topic::Column::IncludeInStudy.eq(true));
+        }
+        let rows = query
             .order_by_asc(topic::Column::Position)
             .all(&self.db)
             .await

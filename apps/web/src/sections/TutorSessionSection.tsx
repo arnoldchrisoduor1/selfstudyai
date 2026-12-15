@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/router";
 
 import { ActionBar } from "@self-study/ui/ActionBar";
@@ -18,10 +18,13 @@ import { ProgressRail } from "@self-study/ui/ProgressRail";
 import { ProvenanceBadge, type Provenance } from "@self-study/ui/ProvenanceBadge";
 import { QuestionCard } from "@self-study/ui/QuestionCard";
 import { ResultCard } from "@self-study/ui/ResultCard";
+import { SearchInput } from "@self-study/ui/SearchInput";
 import { Skeleton } from "@self-study/ui/Skeleton";
+import { SourceSnippet } from "@self-study/ui/SourceSnippet";
 import { Textarea } from "@self-study/ui/Textarea";
 import {
   ApiError,
+  fetchSourcePageObjectUrl,
   getTutorSession,
   listSources,
   listSubjects,
@@ -39,6 +42,7 @@ import {
   type TutorSessionSummary,
   type TutorSessionView,
 } from "@/lib/api-client";
+import { useChunkSourceSnippet } from "@/hooks/useChunkSourceSnippet";
 import { basePath } from "@/lib/nav";
 
 function actionId(prefix: string): string {
@@ -53,6 +57,19 @@ function asProvenance(value: string | null | undefined): Provenance {
 function optionLabels(options: QuestionPublic["options"]): string[] {
   if (!Array.isArray(options)) return [];
   return options.filter((item): item is string => typeof item === "string");
+}
+
+function formatRelativeActivity(iso: string): string {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+  const diffMs = Date.now() - then;
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ago`;
 }
 
 function toMessages(rows: TutorMessage[], pending: MessageListItem | null): MessageListItem[] {
@@ -74,6 +91,7 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
   const [sessions, setSessions] = useState<TutorSessionSummary[]>([]);
   const [subjectId, setSubjectId] = useState("");
   const [topicId, setTopicId] = useState("");
+  const [topicQuery, setTopicQuery] = useState("");
   const [session, setSession] = useState<TutorSessionView | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("The tutor did not respond.");
@@ -84,6 +102,10 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
   const [pendingMessage, setPendingMessage] = useState<MessageListItem | null>(null);
   const [confirm, setConfirm] = useState<"skip_check" | "skip_topic" | null>(null);
   const [failedChat, setFailedChat] = useState<string | null>(null);
+  const chunkBodyRef = useRef<HTMLDivElement>(null);
+  const sourceSnippetChunkId =
+    session?.current_chunk?.citations?.chunk_ids?.[0] ?? session?.current_chunk?.id ?? null;
+  const sourceSnippet = useChunkSourceSnippet(sourceSnippetChunkId);
 
   const loadPicker = useCallback(async () => {
     const [subjectRows, sessionRows] = await Promise.all([listSubjects(), listTutorSessions()]);
@@ -121,6 +143,18 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
   }, [sessionId, loadPicker, loadSession]);
 
   useEffect(() => {
+    if (!router.isReady || sessionId || subjects === null) return;
+    const fromSubject = typeof router.query.subject_id === "string" ? router.query.subject_id : "";
+    const fromTopic = typeof router.query.topic_id === "string" ? router.query.topic_id : "";
+    if (fromSubject && subjects.some((row) => row.id === fromSubject)) {
+      setSubjectId(fromSubject);
+    }
+    if (fromTopic) {
+      setTopicId(fromTopic);
+    }
+  }, [router.isReady, router.query.subject_id, router.query.topic_id, sessionId, subjects]);
+
+  useEffect(() => {
     if (!subjectId) {
       setTopics([]);
       return;
@@ -128,7 +162,7 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
     let live = true;
     listSources(subjectId)
       .then(async (sources) => {
-        const groups = await Promise.all(sources.map((source) => listTopics(source.id)));
+        const groups = await Promise.all(sources.map((source) => listTopics(source.id, true)));
         if (!live) return;
         const flat = groups.flat();
         setTopics(flat);
@@ -217,6 +251,11 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
   if (status === "error") {
     return <ErrorState title="Tutor unavailable" message={error} onRetry={() => router.reload()} />;
   }
+  const filteredTopics = topics.filter((topic) =>
+    topic.title.toLowerCase().includes(topicQuery.trim().toLowerCase()),
+  );
+  const openSessions = sessions.filter((row) => row.subject_id === subjectId || !subjectId);
+
   if (!sessionId || !session) {
     if (!subjects || subjects.length === 0) {
       return (
@@ -246,20 +285,34 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
           </ActionBar>
           <p className="text-label-md text-text-muted">Topic</p>
           {topics.length === 0 ? (
-            <EmptyState title="No topics" message="This subject has no retrieved notes yet." />
+            <EmptyState title="No study topics" message="This subject has no included topics yet." />
           ) : (
-            <ActionBar label="Topics">
-              {topics.map((topic) => (
-                <Button
-                  key={topic.id}
-                  variant={topic.id === topicId ? "primary" : "secondary"}
-                  data-testid="tutor-topic"
-                  onClick={() => setTopicId(topic.id)}
-                >
-                  {topic.title}
-                </Button>
-              ))}
-            </ActionBar>
+            <div className="flex flex-col gap-sm">
+              <SearchInput
+                label="Search topics"
+                labelHidden
+                value={topicQuery}
+                onChange={(event) => setTopicQuery(event.target.value)}
+                placeholder="Filter by title"
+                data-testid="tutor-topic-search"
+              />
+              {filteredTopics.length === 0 ? (
+                <EmptyState title="No matches" message="Try a different search." />
+              ) : (
+                <div className="flex max-h-64 flex-wrap gap-sm overflow-y-auto rounded-control border border-border-subtle p-sm">
+                  {filteredTopics.map((topic) => (
+                    <Button
+                      key={topic.id}
+                      variant={topic.id === topicId ? "primary" : "secondary"}
+                      data-testid="tutor-topic"
+                      onClick={() => setTopicId(topic.id)}
+                    >
+                      {topic.title}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
           <ActionBar>
             <Button
@@ -282,17 +335,29 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
           </ActionBar>
         </Card>
         <Card className="flex flex-col gap-sm">
-          <h2 className="font-heading text-headline-sm text-foreground">Resume</h2>
-          {sessions.length === 0 ? (
-            <p className="text-body-sm text-text-muted">No open tutor sessions.</p>
+          <h2 className="font-heading text-headline-sm text-foreground">Continue where you left off</h2>
+          {openSessions.length === 0 ? (
+            <p className="text-body-sm text-text-muted">No open tutor sessions for this subject.</p>
           ) : (
-            <ActionBar label="Open sessions">
-              {sessions.map((row) => (
-                <Button key={row.id} variant="secondary" data-testid="tutor-resume" onClick={() => openSession(row.id)}>
-                  Resume {row.topic_id.slice(0, 8)}
-                </Button>
+            <ul className="flex flex-col gap-sm">
+              {openSessions.map((row) => (
+                <li key={row.id}>
+                  <Button
+                    variant="secondary"
+                    className="h-auto w-full justify-start whitespace-normal py-sm text-left"
+                    data-testid="tutor-resume"
+                    onClick={() => openSession(row.id)}
+                  >
+                    <span className="flex min-w-0 flex-col gap-xs">
+                      <span className="font-medium text-foreground">{row.topic_title}</span>
+                      <span className="text-body-sm text-text-muted">
+                        Step {row.outline_step} of {row.outline_total} · {formatRelativeActivity(row.last_activity_at)}
+                      </span>
+                    </span>
+                  </Button>
+                </li>
               ))}
-            </ActionBar>
+            </ul>
           )}
         </Card>
       </section>
@@ -318,9 +383,13 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
       data-phase={session.phase}
     >
       <PageHeader
-        title="Tutor"
+        title={session.topic_title || "Tutor"}
         eyebrow="Study"
-        description={blocked ? "Credit cap reached for this session." : "Work through the outline, then the check."}
+        description={
+          blocked
+            ? "Credit cap reached for this session."
+            : `Step ${currentIndex + 1} of ${session.outline.length}${session.outline[currentIndex]?.title ? ` · ${session.outline[currentIndex].title}` : ""}`
+        }
       />
       {notice ? (
         <Card data-testid="tutor-notice">
@@ -341,12 +410,21 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
       ) : null}
       <div className="grid grid-cols-1 items-start gap-lg xl:grid-cols-[16rem_minmax(0,1fr)]">
         <ProgressRail
-          steps={session.outline.map((step, index) => ({ id: step.id, label: `Chunk ${index + 1}` }))}
+          steps={session.outline.map((step, index) => ({
+            id: step.id,
+            label: step.title || `Step ${index + 1}`,
+          }))}
           currentIndex={currentIndex}
         />
-        <div className="mx-auto flex w-full min-w-0 max-w-reading flex-col gap-lg">
+        <div className="mx-auto grid w-full min-w-0 max-w-reading grid-cols-1 items-start gap-lg xl:grid-cols-[minmax(0,1fr)_min(18rem,36%)]">
           {session.current_chunk ? (
             <Card>
+              <div ref={chunkBodyRef}>
+              {!session.ai_available ? (
+                <p className="mb-sm text-body-sm text-text-muted" data-testid="tutor-ai-unavailable">
+                  AI explanations unavailable — add a provider in Settings.
+                </p>
+              ) : null}
               <ContentChunk
                 markdown={session.current_chunk.text}
                 data-testid="tutor-chunk"
@@ -354,10 +432,27 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
                   <ProvenanceBadge provenance={asProvenance(session.current_chunk.provenance)} />
                 }
               />
+              </div>
             </Card>
           ) : (
             <EmptyState title="No chunk" message="This session has no current passage." />
           )}
+          {session.current_chunk ? (
+            <SourceSnippet
+              anchor={sourceSnippet.anchor}
+              anchorLoading={sourceSnippet.anchorLoading}
+              imageUrl={sourceSnippet.imageUrl}
+              imageLoading={sourceSnippet.imageLoading}
+              imageError={sourceSnippet.imageError}
+              onOpenPage={async () => {
+                if (!sourceSnippet.sourceId || !sourceSnippet.page) return;
+                const url = await fetchSourcePageObjectUrl(sourceSnippet.sourceId, sourceSnippet.page);
+                window.open(url, "_blank", "noopener,noreferrer");
+              }}
+              onShowText={() => chunkBodyRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              data-testid="tutor-source-snippet"
+            />
+          ) : null}
 
           {session.phase === "teaching" && !ended ? (
             <div className="flex flex-col gap-sm">

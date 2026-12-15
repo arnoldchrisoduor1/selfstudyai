@@ -40,7 +40,6 @@ import {
 } from "@/lib/api-client";
 import { setActiveSessionId } from "@/lib/active-session";
 import { basePath } from "@/lib/nav";
-import { reviewsPlaceholder, type ReviewWeakSample } from "@/lib/placeholders/reviews";
 
 const controlClass =
   "[&>span]:sr-only [&_button]:min-h-11 [&_button]:px-sm [&_button]:py-1 [&_button]:text-label-sm";
@@ -92,7 +91,6 @@ function joinDue(items: DueQueueItem[], questions: Question[]): DueCard[] {
 export function StudyHomeSection() {
   const router = useRouter();
   const { push } = useToast();
-  const sample = reviewsPlaceholder;
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
@@ -189,7 +187,7 @@ export function StudyHomeSection() {
       setTopicId("");
       return;
     }
-    listTopics(sourceId)
+    listTopics(sourceId, true)
       .then(setTopics)
       .catch(() => push("Could not load topics", "error"));
   }, [sourceId, push]);
@@ -208,7 +206,7 @@ export function StudyHomeSection() {
         if (!cancelled) setForecastCounts(row.days.map((day) => day.count));
       })
       .catch(() => {
-        if (!cancelled) setForecastCounts(null);
+        if (!cancelled) setForecastCounts([]);
       });
     return () => {
       cancelled = true;
@@ -216,7 +214,7 @@ export function StudyHomeSection() {
   }, []);
 
   const forecast = useMemo(() => {
-    const counts = forecastCounts ?? sample.forecast;
+    const counts = forecastCounts ?? [];
     const start = new Date();
     return counts.map((count, index) => {
       const date = new Date(start);
@@ -227,9 +225,9 @@ export function StudyHomeSection() {
         label: date.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
       };
     });
-  }, [forecastCounts, sample.forecast]);
+  }, [forecastCounts]);
 
-  const forecastMax = Math.max(...(forecastCounts ?? sample.forecast), 1);
+  const forecastMax = Math.max(...(forecastCounts ?? [0]), 1);
 
   const bySubject = useMemo(() => {
     const map = new Map<string, DueCard[]>();
@@ -264,9 +262,7 @@ export function StudyHomeSection() {
     () => [...cards].filter((card) => card.lapses > 0).sort((a, b) => b.lapses - a.lapses),
     [cards],
   );
-  const usingSampleWeak = liveWeak.length === 0;
-  const weakRows = usingSampleWeak ? sample.weak : liveWeak;
-  const visibleWeak = showAllWeak || usingSampleWeak ? weakRows : weakRows.slice(0, 3);
+  const visibleWeak = showAllWeak ? liveWeak : liveWeak.slice(0, 3);
 
   async function start(overrides?: {
     subjectId?: string;
@@ -322,12 +318,13 @@ export function StudyHomeSection() {
 
   const targetLabel =
     retentionTarget == null ? "90.0%" : `${(retentionTarget * 100).toFixed(1)}%`;
-  const streakDays = streak ?? 12;
-  const stabilityLabel = load
-    ? `${load.mean_stability_days.toFixed(1)} Days`
-    : deckStability == null
-      ? sample.stability
-      : `${deckStability.toFixed(1)} Days`;
+  const streakDays = streak ?? 0;
+  const stabilityLabel =
+    load != null
+      ? `${load.mean_stability_days.toFixed(1)} Days`
+      : deckStability == null
+        ? "—"
+        : `${deckStability.toFixed(1)} Days`;
   const sessionMinutes = load ? load.estimated_review_minutes : minutesFor(cards.length);
 
   return (
@@ -562,15 +559,20 @@ export function StudyHomeSection() {
           <div>
             <div className="flex items-baseline gap-xs">
               <span className="font-heading text-headline-lg text-foreground">
-                {retentionReport ? `${Math.round(retentionReport.retention * 100)}%` : sample.retention}
+                {retentionReport ? `${Math.round(retentionReport.retention * 100)}%` : "—"}
               </span>
-              <span className="text-label-md text-secondary">
-                {retentionReport
-                  ? `${retentionReport.retention_delta >= 0 ? "+" : ""}${Math.round(retentionReport.retention_delta * 100)} pts`
-                  : sample.retentionDelta}
-              </span>
+              {retentionReport ? (
+                <span className="text-label-md text-secondary">
+                  {retentionReport.retention_delta >= 0 ? "+" : ""}
+                  {Math.round(retentionReport.retention_delta * 100)} pts
+                </span>
+              ) : null}
             </div>
-            <p className="mt-xs text-body-sm text-text-muted">{sample.retentionDetail}</p>
+            <p className="mt-xs text-body-sm text-text-muted">
+              {retentionReport
+                ? `Compared to your ${targetLabel} target.`
+                : "Complete reviews to measure retention."}
+            </p>
           </div>
         </Card>
         <Card className="flex flex-col justify-between rounded-card border-0 p-md shadow-sm">
@@ -589,7 +591,9 @@ export function StudyHomeSection() {
               {streakDays}-day streak ·{" "}
               {streakMilestonesOn && streakMeta?.next_label
                 ? `Next milestone at ${streakMeta.next_label}`
-                : sample.milestone}
+                : streakDays > 0
+                  ? "Keep reviewing to extend your streak."
+                  : "Start a review to begin a streak."}
             </p>
           </div>
         </Card>
@@ -603,9 +607,12 @@ export function StudyHomeSection() {
           <div>
             <div className="flex items-baseline gap-xs">
               <span className="font-heading text-headline-lg text-foreground">{stabilityLabel}</span>
-              <span className="text-label-md text-secondary">{sample.stabilityHint}</span>
             </div>
-            <p className="mt-xs text-body-sm text-text-muted">{sample.stabilityDetail}</p>
+            <p className="mt-xs text-body-sm text-text-muted">
+              {load != null || deckStability != null
+                ? "Average interval stability across due cards."
+                : "Stability appears after you review cards."}
+            </p>
           </div>
         </Card>
       </div>
@@ -674,11 +681,18 @@ export function StudyHomeSection() {
             </h3>
             <p className="text-body-sm text-text-muted">Projected review load based on memory decay modeling.</p>
           </div>
-          <Badge
-            label={`Total forecasted: ${forecastCounts ? forecastCounts.reduce((sum, count) => sum + count, 0) : sample.forecastTotal} cards`}
-            tone="neutral"
-          />
+          {forecastCounts ? (
+            <Badge
+              label={`Total forecasted: ${forecastCounts.reduce((sum, count) => sum + count, 0)} cards`}
+              tone="neutral"
+            />
+          ) : null}
         </div>
+        {forecastCounts == null ? (
+          <Loader label="Loading forecast" />
+        ) : forecastCounts.length === 0 ? (
+          <EmptyState title="No forecast yet" message="Due dates will appear after you add cards to review." />
+        ) : (
         <div className="grid grid-cols-7 items-end gap-xs sm:gap-md">
           {forecast.map((day, index) => {
             const today = index === 0;
@@ -710,6 +724,7 @@ export function StudyHomeSection() {
             );
           })}
         </div>
+        )}
       </Card>
 
       <Card className="rounded-card border-0 p-lg shadow-sm">
@@ -725,91 +740,82 @@ export function StudyHomeSection() {
           <div className="flex items-center gap-sm">
             <span className="inline-flex items-center gap-xs text-label-md text-text-muted">
               <Icon name="warning" size="sm" />
-              {usingSampleWeak ? sample.flagged : liveWeak.length} flagged for remediation
+              {liveWeak.length} flagged for remediation
             </span>
-            {usingSampleWeak ? (
-              <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
-                Show all
-              </Button>
-            ) : (
+            {liveWeak.length > 3 ? (
               <Button variant="quiet" size="sm" onClick={() => setShowAllWeak((open) => !open)}>
                 {showAllWeak ? "Show less" : "Show all"}
               </Button>
-            )}
+            ) : null}
           </div>
         </div>
-        <div className="flex flex-col gap-sm">
-          {visibleWeak.map((row, index) => {
-            const sampleRow = usingSampleWeak ? (row as ReviewWeakSample) : null;
-            const live = usingSampleWeak ? null : (row as DueCard);
-            const subjectName =
-              sampleRow?.subject ??
-              subjects.find((subject) => subject.id === live?.subjectId)?.name ??
-              "Subject";
-            const lapseClass =
-              (sampleRow?.lapseTone ?? (live && live.lapses >= 4 ? "weak" : "review")) === "weak"
-                ? "text-status-weak"
-                : "text-status-review";
-            const iconTone =
-              index === 0 ? "bg-status-weak-bg text-status-weak" : index === 1 ? "bg-status-review-bg text-status-review" : "bg-status-stable-bg text-status-stable";
-            return (
-              <div
-                key={sampleRow?.title ?? live?.questionId}
-                className="flex flex-col justify-between gap-md rounded-md bg-muted p-md lg:flex-row lg:items-center"
-              >
-                <div className="flex min-w-0 items-start gap-md">
-                  <span className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md ${iconTone}`}>
-                    <Icon name={sampleRow?.icon ?? weakIcons[index % weakIcons.length]} size="md" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-sm">
-                      <span className="font-heading text-headline-sm font-semibold text-foreground">
-                        {sampleRow?.title ?? live?.stem}
-                      </span>
-                      <span className="rounded-sm bg-surface px-sm py-xs text-label-sm text-text-muted">{subjectName}</span>
-                    </div>
-                    <p className="mt-xs text-body-sm text-text-muted">{sampleRow?.body ?? live?.body}</p>
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center justify-between gap-lg lg:justify-end">
-                  <div className="flex items-center gap-md text-right">
-                    <div>
-                      <span className="block text-label-sm uppercase text-text-subtle">Lapses</span>
-                      <span className={`text-label-md font-semibold ${lapseClass}`}>
-                        {sampleRow?.lapses ?? `${live?.lapses ?? 0} failures`}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-label-sm uppercase text-text-subtle">Stability</span>
-                      <span className="text-label-md font-medium text-foreground">
-                        {sampleRow?.stability ?? `${(live?.stability ?? 0).toFixed(1)} days`}
-                      </span>
+        {liveWeak.length === 0 ? (
+          <EmptyState title="No difficult cards" message="Cards with repeated lapses will show here for extra practice." />
+        ) : (
+          <div className="flex flex-col gap-sm">
+            {visibleWeak.map((live, index) => {
+              const subjectName =
+                subjects.find((subject) => subject.id === live.subjectId)?.name ?? "Subject";
+              const lapseClass = live.lapses >= 4 ? "text-status-weak" : "text-status-review";
+              const iconTone =
+                index === 0
+                  ? "bg-status-weak-bg text-status-weak"
+                  : index === 1
+                    ? "bg-status-review-bg text-status-review"
+                    : "bg-status-stable-bg text-status-stable";
+              return (
+                <div
+                  key={live.questionId}
+                  className="flex flex-col justify-between gap-md rounded-md bg-muted p-md lg:flex-row lg:items-center"
+                >
+                  <div className="flex min-w-0 items-start gap-md">
+                    <span className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md ${iconTone}`}>
+                      <Icon name={weakIcons[index % weakIcons.length]} size="md" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-sm">
+                        <span className="font-heading text-headline-sm font-semibold text-foreground">{live.stem}</span>
+                        <span className="rounded-sm bg-surface px-sm py-xs text-label-sm text-text-muted">{subjectName}</span>
+                      </div>
+                      <p className="mt-xs text-body-sm text-text-muted">{live.body}</p>
                     </div>
                   </div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={usingSampleWeak || starting || !live?.subjectId}
-                    title={usingSampleWeak ? "Coming soon" : undefined}
-                    className="disabled:opacity-100"
-                    onClick={() => {
-                      if (!live?.subjectId) return;
-                      void start({
-                        subjectId: live.subjectId,
-                        mode: "practice",
-                        topicId: ratingsOn ? undefined : live.topicId ?? undefined,
-                        questionId: live.questionId,
-                      });
-                    }}
-                  >
-                    <Icon name="fitness_center" size="sm" />
-                    Practice
-                  </Button>
+                  <div className="flex shrink-0 items-center justify-between gap-lg lg:justify-end">
+                    <div className="flex items-center gap-md text-right">
+                      <div>
+                        <span className="block text-label-sm uppercase text-text-subtle">Lapses</span>
+                        <span className={`text-label-md font-semibold ${lapseClass}`}>{live.lapses} failures</span>
+                      </div>
+                      <div>
+                        <span className="block text-label-sm uppercase text-text-subtle">Stability</span>
+                        <span className="text-label-md font-medium text-foreground">
+                          {live.stability.toFixed(1)} days
+                        </span>
+                      </div>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={starting || !live.subjectId}
+                      onClick={() => {
+                        if (!live.subjectId) return;
+                        void start({
+                          subjectId: live.subjectId,
+                          mode: "practice",
+                          topicId: ratingsOn ? undefined : live.topicId ?? undefined,
+                          questionId: live.questionId,
+                        });
+                      }}
+                    >
+                      <Icon name="fitness_center" size="sm" />
+                      Practice
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </Card>
     </section>
   );

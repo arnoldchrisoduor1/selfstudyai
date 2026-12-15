@@ -181,6 +181,8 @@ async fn quiz_session_progress_and_kinds() {
                 parent_temp_index: None,
                 position: 0,
                 is_core: true,
+                role: study_core::TopicRole::Core,
+                include_in_study: true,
             }],
             &[NewChunkRow {
                 topic_temp_index: 0,

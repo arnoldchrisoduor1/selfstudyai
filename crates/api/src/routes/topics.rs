@@ -10,6 +10,7 @@ use storage::{ChunkRepository, SourceRepository, TopicRepository};
 #[derive(Debug, Deserialize)]
 pub struct TopicListQuery {
     pub source_id: String,
+    pub study_only: Option<bool>,
 }
 
 pub async fn list(
@@ -19,7 +20,11 @@ pub async fn list(
     if state.store.get_source(&query.source_id).await?.is_none() {
         return Err(ApiError::NotFound);
     }
-    let rows = state.store.list_topics(&query.source_id).await?;
+    let study_only = query.study_only.unwrap_or(false);
+    let rows = state
+        .store
+        .list_topics(&query.source_id, study_only)
+        .await?;
     Ok(Json(rows))
 }
 

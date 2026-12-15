@@ -95,13 +95,12 @@ Rust: `tracing`. `APP_ENV=production` → JSON logs. Request completion lines in
 ```bash
 cp .env.example .env
 cargo run -p api
-cargo run -p api -- --seed
 npm install
 npm run dev:web
 npm run dev:landing
 ```
 
-API: `127.0.0.1:18080`. SQLite: `data/selfstudy.db`. Postgres: `postgres://` URL selects Postgres. Migrations `001`–`006` on connect. `--seed` loads one local subject from the sample note. `APP_ENV=production` refuses that command with `seed refused in production`.
+API: `127.0.0.1:18080`. SQLite: `data/selfstudy.db`. Postgres: `postgres://` URL selects Postgres. Migrations run on connect. Demo seed data is available to tests via `crates/api/src/seed.rs`, not the API binary.
 
 To enable all install-level feature flags for local testing, add
 `FLAGS_ENABLE_ALL=1` to `.env` and restart the API. Enabled flags persist in the

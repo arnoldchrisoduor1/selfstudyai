@@ -14,6 +14,7 @@ mod outbox;
 mod page;
 mod question;
 mod sync;
+mod topic_role;
 pub mod tutor;
 pub mod tz;
 
@@ -30,6 +31,10 @@ pub use page::Page;
 pub use learning::*;
 pub use question::*;
 pub use sync::*;
+pub use topic_role::{
+    classify_title, classify_topic_tree, page_text_signals_front, ClassifiedTopic, TopicOutlineRow,
+    TopicRole,
+};
 pub use tutor::{
     clip_tutor_points, covers_index, inherit_question_provenance, transition, transition_with_again,
     TutorAction, TutorEffect, TutorProvenance, TutorSettings, ATTEMPT_SOURCE_TUTOR,
@@ -298,6 +303,8 @@ pub struct Topic {
     pub title: String,
     pub position: i32,
     pub is_core: bool,
+    pub role: TopicRole,
+    pub include_in_study: bool,
     pub created_at: String,
     pub updated_at: String,
 }

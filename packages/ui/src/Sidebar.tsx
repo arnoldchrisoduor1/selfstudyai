@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 import { cn } from "./cn";
 import { Icon } from "./Icon";
@@ -9,6 +9,7 @@ export interface SidebarItem {
   current?: boolean;
   icon?: ReactNode;
   badge?: string;
+  group?: string;
 }
 
 export interface SidebarProps {
@@ -89,37 +90,52 @@ export function Sidebar({
         aria-label={title}
         className="sidebar-scroll flex min-h-0 flex-1 flex-col gap-xs overflow-y-auto overflow-x-hidden p-sm"
       >
-        {items.map((item) => (
-          <a
-            key={item.href}
-            href={item.href}
-            aria-current={item.current ? "page" : undefined}
-            onClick={() => onMobileClose?.()}
-            className={cn(
-              "group relative inline-flex min-h-11 w-full cursor-pointer items-center gap-sm rounded-lg px-sm text-label-md font-semibold",
-              "focus-visible:outline-none focus-visible:shadow-focus",
-              collapsed && "md:justify-center md:px-0",
-              item.current ? "bg-primary-subtle text-primary" : "text-foreground hover:bg-muted",
-            )}
-          >
-            {item.icon ? (
-              <span aria-hidden="true" className="inline-flex shrink-0 items-center justify-center">
-                {item.icon}
-              </span>
-            ) : null}
-            <span className={cn("truncate", collapsed && "md:sr-only")}>{item.label}</span>
-            {item.badge ? (
-              <span
+        {items.map((item, index) => {
+          const prevGroup = index > 0 ? items[index - 1]?.group : undefined;
+          const showGroup = item.group && item.group !== prevGroup;
+          return (
+            <Fragment key={item.href}>
+              {showGroup ? (
+                <p
+                  className={cn(
+                    "mt-sm px-sm pb-xs pt-md text-label-sm uppercase tracking-wide text-text-muted first:mt-0 first:pt-sm",
+                    collapsed && "md:sr-only",
+                  )}
+                >
+                  {item.group}
+                </p>
+              ) : null}
+              <a
+                href={item.href}
+                aria-current={item.current ? "page" : undefined}
+                onClick={() => onMobileClose?.()}
                 className={cn(
-                  "ml-auto rounded-full bg-primary-subtle px-sm font-mono text-mono-metric text-primary",
-                  collapsed && "md:hidden",
+                  "group relative inline-flex min-h-11 w-full cursor-pointer items-center gap-sm rounded-lg px-sm text-label-md font-semibold",
+                  "focus-visible:outline-none focus-visible:shadow-focus",
+                  collapsed && "md:justify-center md:px-0",
+                  item.current ? "bg-primary-subtle text-primary" : "text-foreground hover:bg-muted",
                 )}
               >
-                {item.badge}
-              </span>
-            ) : null}
-          </a>
-        ))}
+                {item.icon ? (
+                  <span aria-hidden="true" className="inline-flex shrink-0 items-center justify-center">
+                    {item.icon}
+                  </span>
+                ) : null}
+                <span className={cn("truncate", collapsed && "md:sr-only")}>{item.label}</span>
+                {item.badge ? (
+                  <span
+                    className={cn(
+                      "ml-auto rounded-full bg-primary-subtle px-sm font-mono text-mono-metric text-primary",
+                      collapsed && "md:hidden",
+                    )}
+                  >
+                    {item.badge}
+                  </span>
+                ) : null}
+              </a>
+            </Fragment>
+          );
+        })}
       </nav>
 
       {onToggleCollapse ? (

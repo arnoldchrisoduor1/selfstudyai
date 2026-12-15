@@ -4,6 +4,7 @@ import { useRouter } from "next/router";
 import { Badge } from "@self-study/ui/Badge";
 import { Button } from "@self-study/ui/Button";
 import { Card } from "@self-study/ui/Card";
+import { EmptyState } from "@self-study/ui/EmptyState";
 import { ErrorState } from "@self-study/ui/ErrorState";
 import { FilterChip } from "@self-study/ui/FilterChip";
 import { Heatmap } from "@self-study/ui/Heatmap";
@@ -43,7 +44,6 @@ import {
 } from "@/lib/api-client";
 import { setActiveSessionId } from "@/lib/active-session";
 import { basePath } from "@/lib/nav";
-import { analyticsPlaceholder } from "@/lib/placeholders/analytics";
 
 type RangeId = "7" | "30" | "all" | "semester";
 
@@ -148,7 +148,6 @@ function Spark({ values, target }: { values: number[]; target?: number }) {
 export function AnalyticsSection() {
   const router = useRouter();
   const { push } = useToast();
-  const sample = analyticsPlaceholder;
   const [range, setRange] = useState<RangeId>("30");
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [activity, setActivity] = useState<DailyActivity[]>([]);
@@ -369,9 +368,7 @@ export function AnalyticsSection() {
   const pointBase =
     pointsOn && pointsBreakdown && pointsBreakdown.total > 0
       ? pointsBreakdown.total
-      : pointsTotal > 0
-        ? pointsTotal
-        : sample.samplePoints;
+      : pointsTotal;
 
   const loadRows =
     studyOn && studyTime && studyTime.by_subject.length
@@ -381,12 +378,16 @@ export function AnalyticsSection() {
             studyTime.total_minutes > 0 ? Math.round((row.minutes / studyTime.total_minutes) * 100) : 0;
           return { label: row.name, hours: hours.toFixed(1), pct };
         })
-      : sample.load;
+      : [];
 
   const modalityParts =
     studyOn && studyTime
       ? (() => {
-          const total = studyTime.by_modality.review + studyTime.by_modality.quiz + studyTime.by_modality.test + studyTime.by_modality.ingest;
+          const total =
+            studyTime.by_modality.review +
+            studyTime.by_modality.quiz +
+            studyTime.by_modality.test +
+            studyTime.by_modality.ingest;
           const pct = (value: number) => (total > 0 ? Math.round((value / total) * 100) : 0);
           return [
             { label: "Review", pct: pct(studyTime.by_modality.review) },
@@ -395,12 +396,12 @@ export function AnalyticsSection() {
             { label: "Ingest", pct: pct(studyTime.by_modality.ingest) },
           ];
         })()
-      : sample.modality;
+      : [];
 
   const peakCopy =
     studyOn && studyTime?.peak
       ? `Peak study window: ${studyTime.peak.start_hour}:00–${studyTime.peak.end_hour}:00 (${studyTime.peak.minutes} min)`
-      : sample.peak;
+      : null;
 
   const pointParts =
     pointsOn && pointsBreakdown && pointsBreakdown.total > 0
@@ -410,7 +411,9 @@ export function AnalyticsSection() {
           { label: "Gold", pct: Math.round((pointsBreakdown.gold / pointsBreakdown.total) * 100) },
           { label: "Streak", pct: Math.round((pointsBreakdown.streak / pointsBreakdown.total) * 100) },
         ]
-      : sample.points;
+      : [];
+
+  const topicRows = topics.filter((row) => !lapsesOnly || Number(row.lapses) > 0);
 
   async function exportReport() {
     const bounds = rangeBounds(range, activity, analyticsWindow);
@@ -532,13 +535,14 @@ export function AnalyticsSection() {
           <div>
             <div className="flex flex-wrap items-baseline gap-xs">
               <span className="font-heading text-headline-md text-foreground">
-                {retentionReport ? `${Math.round(retentionReport.retention * 100)}%` : sample.retention}
+                {retentionReport ? `${Math.round(retentionReport.retention * 100)}%` : "—"}
               </span>
-              <span className="text-label-sm text-status-strong">
-                {retentionReport
-                  ? `${retentionReport.retention_delta >= 0 ? "+" : ""}${Math.round(retentionReport.retention_delta * 100)} pts`
-                  : sample.retentionDelta}
-              </span>
+              {retentionReport ? (
+                <span className="text-label-sm text-status-strong">
+                  {retentionReport.retention_delta >= 0 ? "+" : ""}
+                  {Math.round(retentionReport.retention_delta * 100)} pts
+                </span>
+              ) : null}
             </div>
             <p className="mt-xs text-body-sm text-text-muted">Targeting {targetPct.toFixed(1)}% optimal recall balance</p>
           </div>
@@ -551,13 +555,13 @@ export function AnalyticsSection() {
           <div>
             <div className="flex flex-wrap items-baseline gap-xs">
               <span className="font-heading text-headline-md text-foreground">
-                {concepts ? concepts.mastered : sample.concepts}
+                {concepts ? concepts.mastered : "—"}
               </span>
-              <span className="text-body-sm text-text-muted">of {concepts ? concepts.total : sample.conceptsTotal}</span>
+              <span className="text-body-sm text-text-muted">of {concepts ? concepts.total : "—"}</span>
             </div>
             <p className="mt-xs text-body-sm text-text-muted">
-              {sample.coverage}
-              {dueCount != null ? ` · ${dueCount} due now` : ` · ${sample.conceptsDue}`}
+              {concepts ? `${concepts.mastered} mastered in your vault` : "Answer questions to track mastered concepts."}
+              {dueCount != null ? ` · ${dueCount} due now` : ""}
             </p>
           </div>
         </Card>
@@ -569,15 +573,20 @@ export function AnalyticsSection() {
           <div>
             <div className="flex flex-wrap items-baseline gap-xs">
               <span className="font-heading text-headline-md text-foreground">
-                {dashboard.knowledge_score ?? sample.score}
+                {dashboard.knowledge_score ?? "—"}
               </span>
-              <span className="text-body-sm text-text-muted">{sample.scoreTotal}</span>
-              <Badge
-                label={dashboard.knowledge_band ?? sample.scoreTone}
-                tone={dashboard.knowledge_band === "building" ? "review" : "strong"}
-              />
+              {dashboard.knowledge_band ? (
+                <Badge
+                  label={dashboard.knowledge_band}
+                  tone={dashboard.knowledge_band === "building" ? "review" : "strong"}
+                />
+              ) : null}
             </div>
-            <p className="mt-xs text-body-sm text-text-muted">{sample.scoreDetail}</p>
+            <p className="mt-xs text-body-sm text-text-muted">
+              {dashboard.knowledge_score != null
+                ? "Composite score from reviews, quizzes, and tests."
+                : "Study activity will build your knowledge score."}
+            </p>
           </div>
         </Card>
       </div>
@@ -596,29 +605,28 @@ export function AnalyticsSection() {
               <span>Target {targetPct.toFixed(0)}%</span>
             </div>
           </div>
-          <Spark
-            values={
-              retentionReport && retentionReport.by_elapsed_day.length
-                ? retentionReport.by_elapsed_day.map((bucket) => Math.round(bucket.retention * 100))
-                : sample.decay
-            }
-            target={retentionReport ? Math.round(retentionReport.desired_retention * 100) : targetPct}
-          />
-          <div className="grid grid-cols-3 gap-xs text-center text-label-sm text-text-muted sm:grid-cols-6">
-            {(retentionReport && retentionReport.by_elapsed_day.length
-              ? retentionReport.by_elapsed_day.map((bucket) => ({
-                  label: `${bucket.elapsed_days}d`,
-                  value: Math.round(bucket.retention * 100),
-                }))
-              : sample.decayLabels.map((label, index) => ({ label, value: sample.decay[index] }))
-            ).map((bucket) => (
-              <span key={bucket.label}>
-                {bucket.label} ({bucket.value}%)
-              </span>
-            ))}
-          </div>
+          {retentionReport && retentionReport.by_elapsed_day.length ? (
+            <>
+              <Spark
+                values={retentionReport.by_elapsed_day.map((bucket) => Math.round(bucket.retention * 100))}
+                target={Math.round(retentionReport.desired_retention * 100)}
+              />
+              <div className="grid grid-cols-3 gap-xs text-center text-label-sm text-text-muted sm:grid-cols-6">
+                {retentionReport.by_elapsed_day.map((bucket) => (
+                  <span key={bucket.elapsed_days}>
+                    {bucket.elapsed_days}d ({Math.round(bucket.retention * 100)}%)
+                  </span>
+                ))}
+              </div>
+            </>
+          ) : (
+            <EmptyState
+              title="No retention curve yet"
+              message="Complete spaced-repetition reviews to chart recall over time."
+            />
+          )}
           <div className="flex flex-col justify-between gap-sm rounded-md bg-muted p-sm sm:flex-row sm:items-center">
-            <p className="text-body-sm text-text-muted">{sample.decayNote}</p>
+            <p className="text-body-sm text-text-muted">Adjust desired retention and FSRS weights in settings.</p>
             <Button variant="secondary" size="sm" onClick={() => router.push(`${basePath}/settings/`)}>
               Adjust Parameters
             </Button>
@@ -629,49 +637,59 @@ export function AnalyticsSection() {
             <h2 className="font-heading text-headline-sm text-foreground">Cognitive Load &amp; Distribution</h2>
             <p className="text-body-sm text-text-muted">Study volume allocation across active curricula and learning formats.</p>
           </div>
-          <div className="flex flex-col gap-sm">
-            {loadRows.map((row) => (
-              <div key={row.label}>
-                <div className="flex items-center justify-between text-label-md">
-                  <span className="text-foreground">{row.label}</span>
-                  <span className="text-text-muted">
-                    {row.hours} ({row.pct}%)
-                  </span>
-                </div>
-                <div className="mt-xs h-1.5 overflow-hidden rounded-full bg-muted">
-                  <div className="h-full rounded-full bg-primary" style={{ width: `${row.pct}%` }} />
-                </div>
+          {studyOn && loadRows.length === 0 && modalityParts.length === 0 ? (
+            <EmptyState title="No study time data" message="Time spent reviewing and quizzing will appear here." />
+          ) : !studyOn ? (
+            <p className="text-body-sm text-text-muted">Study time breakdown is not enabled for this workspace.</p>
+          ) : (
+            <>
+              <div className="flex flex-col gap-sm">
+                {loadRows.map((row) => (
+                  <div key={row.label}>
+                    <div className="flex items-center justify-between text-label-md">
+                      <span className="text-foreground">{row.label}</span>
+                      <span className="text-text-muted">
+                        {row.hours} ({row.pct}%)
+                      </span>
+                    </div>
+                    <div className="mt-xs h-1.5 overflow-hidden rounded-full bg-muted">
+                      <div className="h-full rounded-full bg-primary" style={{ width: `${row.pct}%` }} />
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-          <div>
-            <p className="text-label-sm uppercase tracking-wide text-text-muted">Study Modality Mix</p>
-            <div className="mt-sm flex h-2 overflow-hidden rounded-full">
-              {modalityParts.map((part, index) => (
-                <div
-                  key={part.label}
-                  className={
-                    index === 0
-                      ? "bg-primary"
-                      : index === 1
-                        ? "bg-secondary"
-                        : index === 2
-                          ? "bg-status-review"
-                          : "bg-muted-foreground"
-                  }
-                  style={{ width: `${part.pct}%` }}
-                />
-              ))}
-            </div>
-            <div className="mt-sm flex flex-wrap gap-sm text-label-sm text-text-muted">
-              {modalityParts.map((part) => (
-                <span key={part.label}>
-                  {part.label} {part.pct}%
-                </span>
-              ))}
-            </div>
-          </div>
-          <p className="text-body-sm text-text-muted">{peakCopy}</p>
+              {modalityParts.length ? (
+                <div>
+                  <p className="text-label-sm uppercase tracking-wide text-text-muted">Study Modality Mix</p>
+                  <div className="mt-sm flex h-2 overflow-hidden rounded-full">
+                    {modalityParts.map((part, index) => (
+                      <div
+                        key={part.label}
+                        className={
+                          index === 0
+                            ? "bg-primary"
+                            : index === 1
+                              ? "bg-secondary"
+                              : index === 2
+                                ? "bg-status-review"
+                                : "bg-muted-foreground"
+                        }
+                        style={{ width: `${part.pct}%` }}
+                      />
+                    ))}
+                  </div>
+                  <div className="mt-sm flex flex-wrap gap-sm text-label-sm text-text-muted">
+                    {modalityParts.map((part) => (
+                      <span key={part.label}>
+                        {part.label} {part.pct}%
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {peakCopy ? <p className="text-body-sm text-text-muted">{peakCopy}</p> : null}
+            </>
+          )}
         </Card>
       </div>
 
@@ -699,16 +717,20 @@ export function AnalyticsSection() {
             </div>
             <p className="text-body-sm text-text-muted">Earned this semester toward syllabus milestones</p>
           </div>
-          <div className="flex flex-col gap-sm">
-            {pointParts.map((part) => (
-              <div key={part.label} className="flex items-center justify-between text-label-md">
-                <span className="text-foreground">{part.label}</span>
-                <span className="text-text-muted">
-                  {Math.round((pointBase * part.pct) / 100).toLocaleString("en-US")} pts ({part.pct}%)
-                </span>
-              </div>
-            ))}
-          </div>
+          {pointParts.length ? (
+            <div className="flex flex-col gap-sm">
+              {pointParts.map((part) => (
+                <div key={part.label} className="flex items-center justify-between text-label-md">
+                  <span className="text-foreground">{part.label}</span>
+                  <span className="text-text-muted">
+                    {Math.round((pointBase * part.pct) / 100).toLocaleString("en-US")} pts ({part.pct}%)
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyState title="No points breakdown" message="Earn points from reviews and quizzes to see the split." />
+          )}
           <p className="text-label-md text-text-muted">Tier rank · Level {dashboard.level}</p>
         </Card>
       </div>
@@ -733,48 +755,55 @@ export function AnalyticsSection() {
             {lapsesOnly ? "Show all topics" : "Filter Lapses"}
           </Button>
         </div>
-        <div className="min-w-0 overflow-x-auto">
-          <div className="flex min-w-[36rem] flex-col gap-sm">
-            <div className="grid grid-cols-[minmax(0,1.6fr)_5rem_7rem_5rem_7rem_auto] gap-sm text-label-sm uppercase tracking-wide text-text-muted">
-              <span>Topic &amp; Curriculum</span>
-              <span>Mastery</span>
-              <span>Stability</span>
-              <span>Lapses</span>
-              <span>Status</span>
-              <span>Actions</span>
-            </div>
-            {(topics.length ? topics.filter((row) => !lapsesOnly || Number(row.lapses) > 0) : sampleTopics()).map((row) => (
-              <div
-                key={row.key}
-                className="grid grid-cols-[minmax(0,1.6fr)_5rem_7rem_5rem_7rem_auto] items-center gap-sm rounded-md bg-muted/40 p-sm"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-label-md font-semibold text-foreground">{row.title}</p>
-                  <p className="truncate text-body-sm text-text-muted">{row.curriculum}</p>
-                </div>
-                <span className="text-label-md text-foreground">{row.mastery}</span>
-                <span className="truncate text-body-sm text-text-muted">{row.stability}</span>
-                <span className="text-body-sm text-text-muted">{row.lapses}</span>
-                <Badge label={row.status} tone={row.tone} />
-                <div className="flex gap-xs">
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    disabled={!row.live || starting}
-                    title={row.live ? undefined : "Coming soon"}
-                    className="disabled:opacity-100"
-                    onClick={() => practice(row)}
-                  >
-                    Practice
-                  </Button>
-                  <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
-                    Details
-                  </Button>
-                </div>
+        {topicRows.length === 0 ? (
+          <EmptyState
+            title="No topic analytics yet"
+            message="Add sources and review cards to see mastery and lapses by topic."
+          />
+        ) : (
+          <div className="min-w-0 overflow-x-auto">
+            <div className="flex min-w-[36rem] flex-col gap-sm">
+              <div className="grid grid-cols-[minmax(0,1.6fr)_5rem_7rem_5rem_7rem_auto] gap-sm text-label-sm uppercase tracking-wide text-text-muted">
+                <span>Topic &amp; Curriculum</span>
+                <span>Mastery</span>
+                <span>Stability</span>
+                <span>Lapses</span>
+                <span>Status</span>
+                <span>Actions</span>
               </div>
-            ))}
+              {topicRows.map((row) => (
+                <div
+                  key={row.key}
+                  className="grid grid-cols-[minmax(0,1.6fr)_5rem_7rem_5rem_7rem_auto] items-center gap-sm rounded-md bg-muted/40 p-sm"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-label-md font-semibold text-foreground">{row.title}</p>
+                    <p className="truncate text-body-sm text-text-muted">{row.curriculum}</p>
+                  </div>
+                  <span className="text-label-md text-foreground">{row.mastery}</span>
+                  <span className="truncate text-body-sm text-text-muted">{row.stability}</span>
+                  <span className="text-body-sm text-text-muted">{row.lapses}</span>
+                  <Badge label={row.status} tone={row.tone} />
+                  <div className="flex gap-xs">
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      disabled={!row.live || starting}
+                      title={row.live ? undefined : "Coming soon"}
+                      className="disabled:opacity-100"
+                      onClick={() => practice(row)}
+                    >
+                      Practice
+                    </Button>
+                    <Button variant="quiet" size="sm" disabled title="Coming soon" className="disabled:opacity-100">
+                      Details
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </Card>
 
       <Card className="flex flex-col gap-md p-lg">
@@ -784,15 +813,13 @@ export function AnalyticsSection() {
             <p className="text-body-sm text-text-muted">Score trajectories across timed examinations and practice papers</p>
           </div>
         </div>
-        {scored.length ? (
-          <Spark values={scored.map((test) => Math.round((test.score ?? 0) * 100))} />
+        {scored.length === 0 ? (
+          <EmptyState title="No test scores yet" message="Submit a final test to track score progression here." />
         ) : (
-          /* BACKEND_GAP(analytics-9) */
-          <Spark values={sample.tests} />
-        )}
-        <div className="grid grid-cols-2 gap-xs text-center text-label-sm text-text-muted sm:grid-cols-5">
-          {scored.length
-            ? scored.map((test) => (
+          <>
+            <Spark values={scored.map((test) => Math.round((test.score ?? 0) * 100))} />
+            <div className="grid grid-cols-2 gap-xs text-center text-label-sm text-text-muted sm:grid-cols-5">
+              {scored.map((test) => (
                 <span key={test.id}>
                   {new Date(test.submitted_at ?? test.created_at).toLocaleDateString("en-US", {
                     month: "short",
@@ -800,41 +827,21 @@ export function AnalyticsSection() {
                   })}
                   <span className="block">{Math.round((test.score ?? 0) * 100)}%</span>
                 </span>
-              ))
-            : sample.testLabels.map((label, index) => (
-                <span key={label}>
-                  {label}
-                  <span className="block">{sample.testDates[index]}</span>
-                </span>
               ))}
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-sm text-body-sm text-text-muted">
-          <span>
-            {scored.length >= 2
-              ? `${scored[scored.length - 1].score! >= scored[0].score! ? "+" : ""}${Math.round(((scored[scored.length - 1].score ?? 0) - (scored[0].score ?? 0)) * 100)} pts from first scored test to latest`
-              : sample.testDelta}
-          </span>
-          <span>Updated {todayLabel}</span>
-        </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-sm text-body-sm text-text-muted">
+              <span>
+                {scored.length >= 2
+                  ? `${scored[scored.length - 1].score! >= scored[0].score! ? "+" : ""}${Math.round(((scored[scored.length - 1].score ?? 0) - (scored[0].score ?? 0)) * 100)} pts from first scored test to latest`
+                  : "Complete another test to compare scores over time."}
+              </span>
+              <span>Updated {todayLabel}</span>
+            </div>
+          </>
+        )}
       </Card>
     </section>
   );
-}
-
-function sampleTopics(): TopicRow[] {
-  return analyticsPlaceholder.topics.map((topic) => ({
-    key: topic.title,
-    subjectId: "",
-    topicId: null,
-    title: topic.title,
-    curriculum: topic.curriculum,
-    mastery: topic.mastery,
-    stability: topic.stability,
-    lapses: topic.lapses,
-    status: topic.status,
-    tone: topic.tone,
-    live: false,
-  }));
 }
 
 async function loadTopics(
@@ -847,7 +854,7 @@ async function loadTopics(
   for (const source of sources.slice(0, 4)) {
     let topics: { id: string; title: string }[] = [];
     try {
-      topics = await listTopics(source.id);
+      topics = await listTopics(source.id, true);
     } catch {
       continue;
     }
