@@ -256,7 +256,7 @@ async function uploadRequest<T>(path: string, form: FormData): Promise<T> {
     const response = await fetch(`${apiBase()}${path}`, {
       method: "POST",
       credentials: "include",
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", ...clientHeaders() },
       body: form,
     });
     const requestId = response.headers.get("x-request-id");

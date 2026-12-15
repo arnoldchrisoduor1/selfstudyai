@@ -94,6 +94,10 @@ fn error_body(err: &ApiError) -> (StatusCode, Vec<u8>) {
             StatusCode::BAD_REQUEST,
             serde_json::json!({ "error": "invalid", "message": message }),
         ),
+        ApiError::PayloadTooLarge(message) => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            serde_json::json!({ "error": "file_too_large", "message": message }),
+        ),
         ApiError::Conflict => (StatusCode::CONFLICT, serde_json::json!({ "error": "conflict" })),
         ApiError::PaymentRequired(message) => (
             StatusCode::PAYMENT_REQUIRED,

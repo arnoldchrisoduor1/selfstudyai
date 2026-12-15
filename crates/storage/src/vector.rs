@@ -1,7 +1,7 @@
 //! Brute-force cosine similarity. Swap for sqlite-vec / pgvector later.
 
 use async_trait::async_trait;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 
 use crate::error::{map_query, StorageError};
 use crate::Store;
@@ -106,33 +106,8 @@ impl VectorIndex for Store {
         provider_model: &str,
         vector: &[f32],
     ) -> Result<(), StorageError> {
-        let stamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        let id = uuid::Uuid::new_v4().to_string();
-        let blob = encode_f32_le(vector);
-        let dims = vector.len() as i32;
-        let backend = self.db.get_database_backend();
-        // delete existing then insert (portable)
-        let delete = Statement::from_sql_and_values(
-            backend,
-            "DELETE FROM chunk_embeddings WHERE chunk_id = ? AND provider_model = ?",
-            [chunk_id.into(), provider_model.into()],
-        );
-        self.db.execute(delete).await.map_err(map_query)?;
-        let insert = Statement::from_sql_and_values(
-            backend,
-            "INSERT INTO chunk_embeddings (id, chunk_id, provider_model, dimensions, vector, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [
-                id.into(),
-                chunk_id.into(),
-                provider_model.into(),
-                dims.into(),
-                blob.into(),
-                stamp.clone().into(),
-                stamp.into(),
-            ],
-        );
-        self.db.execute(insert).await.map_err(map_query)?;
-        Ok(())
+        self.upsert_vectors(provider_model, &[(chunk_id.to_owned(), vector.to_vec())])
+            .await
     }
 
     async fn search(
@@ -185,6 +160,61 @@ impl VectorIndex for Store {
 }
 
 impl Store {
+    pub async fn upsert_vectors(
+        &self,
+        provider_model: &str,
+        vectors: &[(String, Vec<f32>)],
+    ) -> Result<(), StorageError> {
+        if vectors.is_empty() {
+            return Ok(());
+        }
+        let dimensions = vectors[0].1.len();
+        if dimensions == 0
+            || dimensions > i32::MAX as usize
+            || vectors.iter().any(|(_, vector)| {
+                vector.len() != dimensions || vector.iter().any(|value| !value.is_finite())
+            })
+        {
+            return Err(StorageError::Invalid("embedding vectors have invalid dimensions or values"));
+        }
+        let backend = self.db.get_database_backend();
+        let transaction = self.db.begin().await.map_err(map_query)?;
+        let stamp = self.now();
+        for batch in vectors.chunks(64) {
+            let mut sql = String::from(
+                "INSERT INTO chunk_embeddings \
+                 (id, chunk_id, provider_model, dimensions, vector, created_at, updated_at) VALUES ",
+            );
+            let mut values: Vec<sea_orm::Value> = Vec::with_capacity(batch.len() * 7);
+            for (index, (chunk_id, vector)) in batch.iter().enumerate() {
+                if index > 0 {
+                    sql.push_str(", ");
+                }
+                sql.push_str("(?, ?, ?, ?, ?, ?, ?)");
+                values.extend([
+                    uuid::Uuid::new_v4().to_string().into(),
+                    chunk_id.clone().into(),
+                    provider_model.into(),
+                    (dimensions as i32).into(),
+                    encode_f32_le(vector).into(),
+                    stamp.clone().into(),
+                    stamp.clone().into(),
+                ]);
+            }
+            sql.push_str(
+                " ON CONFLICT (chunk_id, provider_model) DO UPDATE SET \
+                 dimensions = excluded.dimensions, vector = excluded.vector, \
+                 updated_at = excluded.updated_at",
+            );
+            transaction
+                .execute(Statement::from_sql_and_values(backend, sql, values))
+                .await
+                .map_err(map_query)?;
+        }
+        transaction.commit().await.map_err(map_query)?;
+        Ok(())
+    }
+
     pub async fn keyword_search(
         &self,
         query: &str,

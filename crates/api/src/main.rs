@@ -39,7 +39,7 @@ async fn main() -> anyhow::Result<()> {
     let store = storage::connect_with_clock(&config.database_url, clock).await?;
     store.ping().await?;
     api::sweep(&store).await;
-    ensure_mock_provider(&store).await?;
+    ensure_initial_provider(&store).await?;
     enable_all_flags(&store).await?;
     if let Some(prepared) = prepared_seed {
         match api::seed::apply(&store, prepared).await {
@@ -97,23 +97,23 @@ async fn enable_all_flags(store: &storage::Store) -> Result<(), storage::Storage
     Ok(())
 }
 
-async fn ensure_mock_provider(store: &storage::Store) -> Result<(), storage::StorageError> {
+async fn ensure_initial_provider(store: &storage::Store) -> Result<(), storage::StorageError> {
     let providers = store.list_providers().await?;
-    if providers.iter().any(|p| p.kind == "mock") {
+    if !providers.is_empty() {
         return Ok(());
     }
     let _ = store
         .create_provider(NewAiProvider {
-            name: "Mock".into(),
-            kind: "mock".into(),
-            base_url: None,
+            name: "OpenRouter".into(),
+            kind: "openai_compatible".into(),
+            base_url: Some("https://openrouter.ai/api".into()),
             api_key: None,
-            chat_model: "mock-chat".into(),
-            embedding_model: "mock-embed".into(),
-            embedding_dimensions: 32,
+            chat_model: "deepseek/deepseek-v4.1-flash".into(),
+            embedding_model: "openai/text-embedding-3-small".into(),
+            embedding_dimensions: 1536,
         })
         .await?;
-    tracing::info!("seeded mock AI provider");
+    tracing::info!("seeded OpenRouter AI provider without an API key");
     Ok(())
 }
 

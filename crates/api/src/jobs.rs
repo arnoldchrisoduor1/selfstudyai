@@ -3,10 +3,14 @@ use std::path::Path;
 use ai::{build_provider, ProviderConfig, ProviderKind};
 use storage::{
     AiProviderRepository, AiProviderSecret, ChunkRepository, NewChunkRow, NewTopicRow,
-    QuestionRepository, SettingRepository, SourceRepository, Store, VectorIndex,
+    QuestionRepository, SettingRepository, SourceRepository, Store,
 };
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::state::AppState;
+
+static EMBEDDING_REQUESTS: Semaphore = Semaphore::const_new(2);
 
 pub fn spawn_ingest(state: AppState, source_id: String, bytes: Vec<u8>, file_name: String) {
     let user_id = storage::tenant_user_id();
@@ -225,6 +229,7 @@ async fn run_ingest(
         .files_dir
         .join(source_id)
         .join(sanitize_file_name(file_name));
+    let read_started = std::time::Instant::now();
     let pipeline = match parse_source(bytes, file_name, stages_on, ocr, &saved).await {
         Ok(result) => result,
         Err(err) => {
@@ -232,6 +237,13 @@ async fn run_ingest(
             return Err(err);
         }
     };
+    tracing::info!(
+        source_id,
+        elapsed_ms = read_started.elapsed().as_millis(),
+        topics = pipeline.topics.len(),
+        chunks = pipeline.chunks.len(),
+        "document parsing and chunking complete"
+    );
     finish_stage(&state, source_id, "read").await;
 
     let _ = store
@@ -241,6 +253,7 @@ async fn run_ingest(
     mirror_job(store, job_id, "processing", 50, None).await;
 
     begin_stage(&state, source_id, "sections").await?;
+    let write_started = std::time::Instant::now();
 
     let topics: Vec<NewTopicRow> = pipeline
         .topics
@@ -273,14 +286,26 @@ async fn run_ingest(
         fail_stage(&state, source_id, "sections", &err, job_id).await;
         return Err(err);
     }
-    finish_stage(&state, source_id, "sections").await;
-
     if crate::flags::enabled(&state, "source_metadata").await {
-        let meta = ingest::document_meta(bytes, file_name);
-        let _ = store
-            .set_source_document_meta(source_id, meta.page_count, meta.author)
-            .await;
+        if let Err(err) = store
+            .set_source_document_meta(
+                source_id,
+                pipeline.metadata.page_count,
+                pipeline.metadata.author,
+            )
+            .await
+            .map_err(|e| e.to_string())
+        {
+            fail_stage(&state, source_id, "sections", &err, job_id).await;
+            return Err(err);
+        }
     }
+    finish_stage(&state, source_id, "sections").await;
+    tracing::info!(
+        source_id,
+        elapsed_ms = write_started.elapsed().as_millis(),
+        "document content storage complete"
+    );
 
     let _ = pipeline.title;
 
@@ -291,7 +316,7 @@ async fn run_ingest(
     mirror_job(store, job_id, "processing", 75, None).await;
 
     begin_stage(&state, source_id, "index").await?;
-    if let Err(err) = embed_source(store, source_id).await {
+    if let Err(err) = embed_source(store, source_id, job_id).await {
         fail_stage(&state, source_id, "index", &err, job_id).await;
         return Err(err);
     }
@@ -338,7 +363,7 @@ async fn run_reembed(store: &Store, source_id: &str, job_id: Option<&str>) -> Re
         .await
         .map_err(|e| e.to_string())?;
     mirror_job(store, job_id, "processing", 10, None).await;
-    if let Err(err) = embed_source(store, source_id).await {
+    if let Err(err) = embed_source(store, source_id, job_id).await {
         let _ = store
             .update_source_status(source_id, "failed", 0, Some(err.clone()))
             .await;
@@ -432,7 +457,7 @@ async fn parse_source(
         }))
         .unwrap_or_else(|_| {
             Err(ingest::IngestError::Parse(
-                "PDF text extraction crashed (unsupported font encoding)".into(),
+                "document parsing crashed".into(),
             ))
         })
     })
@@ -593,7 +618,7 @@ fn secret_to_config(secret: AiProviderSecret) -> (ProviderConfig, String) {
     )
 }
 
-async fn embed_source(store: &Store, source_id: &str) -> Result<(), String> {
+async fn embed_source(store: &Store, source_id: &str, job_id: Option<&str>) -> Result<(), String> {
     let (config, provider_model) = resolve_provider(store).await?;
     let provider = build_provider(&config).map_err(|e| e.to_string())?;
     let chunks = store
@@ -604,15 +629,58 @@ async fn embed_source(store: &Store, source_id: &str) -> Result<(), String> {
         return Ok(());
     }
     const BATCH: usize = 32;
-    for batch in chunks.chunks(BATCH) {
-        let texts: Vec<String> = batch.iter().map(|c| c.text.clone()).collect();
-        let vectors = provider.embed(&texts).await.map_err(|e| e.to_string())?;
-        for (chunk, vector) in batch.iter().zip(vectors.into_iter()) {
-            store
-                .upsert(&chunk.id, &provider_model, &vector)
-                .await
-                .map_err(|e| e.to_string())?;
+    let started = std::time::Instant::now();
+    let mut batches = chunks.chunks(BATCH);
+    let mut pending = JoinSet::new();
+    let mut completed = 0;
+    let mut dimensions = None;
+    loop {
+        while pending.len() < 2 {
+            let Some(batch) = batches.next() else {
+                break;
+            };
+            let texts: Vec<String> = batch.iter().map(|c| c.text.clone()).collect();
+            let ids: Vec<String> = batch.iter().map(|c| c.id.clone()).collect();
+            let provider = provider.clone();
+            pending.spawn(async move {
+                let _permit = EMBEDDING_REQUESTS.acquire().await.map_err(|e| e.to_string())?;
+                let vectors = provider.embed(&texts).await.map_err(|e| e.to_string())?;
+                Ok::<_, String>((ids, vectors))
+            });
         }
+        let Some(result) = pending.join_next().await else {
+            break;
+        };
+        let (ids, vectors) = result.map_err(|e| format!("embedding task failed: {e}"))??;
+        if vectors.len() != ids.len() {
+            return Err(format!(
+                "embedding provider returned {} vectors for {} chunks",
+                vectors.len(), ids.len()
+            ));
+        }
+        let expected = *dimensions.get_or_insert_with(|| vectors[0].len());
+        if expected == 0 || vectors.iter().any(|vector| {
+            vector.len() != expected || vector.iter().any(|value| !value.is_finite())
+        }) {
+            return Err("embedding provider returned invalid or inconsistent vectors".into());
+        }
+        let count = ids.len();
+        let records: Vec<_> = ids.into_iter().zip(vectors).collect();
+        store
+            .upsert_vectors(&provider_model, &records)
+            .await
+            .map_err(|e| e.to_string())?;
+        completed += count;
+        let progress = 75 + (completed * 20 / chunks.len()) as i32;
+        store
+            .update_source_status(source_id, "processing", progress, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        mirror_job(store, job_id, "processing", progress, None).await;
     }
+    tracing::info!(
+        source_id, chunks = completed, elapsed_ms = started.elapsed().as_millis(),
+        "embedding complete"
+    );
     Ok(())
 }

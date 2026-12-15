@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set,
-    Statement,
+    Statement, TransactionTrait,
 };
 use study_core::{
     AiProvider, Chunk, NewAiProvider, NewSource, SearchHit, SearchQuery, Source, Topic,
@@ -373,7 +373,8 @@ impl SourceRepository for Store {
         chunks: &[NewChunkRow],
     ) -> Result<(Vec<Topic>, Vec<Chunk>), StorageError> {
         let backend = self.db.get_database_backend();
-        self.db
+        let transaction = self.db.begin().await.map_err(map_query)?;
+        transaction
             .execute(Statement::from_sql_and_values(
                 backend,
                 "DELETE FROM chunks_fts WHERE source_id = ?",
@@ -381,7 +382,7 @@ impl SourceRepository for Store {
             ))
             .await
             .map_err(map_query)?;
-        self.db
+        transaction
             .execute(Statement::from_sql_and_values(
                 backend,
                 "DELETE FROM chunk_embeddings WHERE chunk_id IN (SELECT id FROM chunks WHERE source_id = ?)",
@@ -391,12 +392,12 @@ impl SourceRepository for Store {
             .map_err(map_query)?;
         chunk::Entity::delete_many()
             .filter(chunk::Column::SourceId.eq(source_id))
-            .exec(&self.db)
+            .exec(&transaction)
             .await
             .map_err(map_query)?;
         topic::Entity::delete_many()
             .filter(topic::Column::SourceId.eq(source_id))
-            .exec(&self.db)
+            .exec(&transaction)
             .await
             .map_err(map_query)?;
 
@@ -419,7 +420,7 @@ impl SourceRepository for Store {
                 updated_at: Set(stamp.clone()),
                 ..Default::default()
             };
-            let model = active.insert(&self.db).await.map_err(map_query)?;
+            let model = active.insert(&transaction).await.map_err(map_query)?;
             topic_ids.push(id);
             let _ = index;
             saved_topics.push(topic_from(model));
@@ -444,8 +445,8 @@ impl SourceRepository for Store {
                 updated_at: Set(stamp.clone()),
                 ..Default::default()
             };
-            let model = active.insert(&self.db).await.map_err(map_query)?;
-            self.db
+            let model = active.insert(&transaction).await.map_err(map_query)?;
+            transaction
                 .execute(Statement::from_sql_and_values(
                     backend,
                     "INSERT INTO chunks_fts (chunk_id, source_id, topic_id, text) VALUES (?, ?, ?, ?)",
@@ -461,6 +462,7 @@ impl SourceRepository for Store {
             saved_chunks.push(chunk_from(model));
         }
 
+        transaction.commit().await.map_err(map_query)?;
         Ok((saved_topics, saved_chunks))
     }
 }

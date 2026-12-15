@@ -17,6 +17,7 @@ import { Select } from "@self-study/ui/Select";
 import { useToast } from "@self-study/ui/useToast";
 
 import {
+  ApiError,
   cancelSource,
   deleteSource,
   getJob,
@@ -314,8 +315,12 @@ export function SourcesSection() {
       });
       push("Upload started", "success");
       setReloadKey((value) => value + 1);
-    } catch {
-      push("Upload failed", "error");
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 413) {
+        push("Upload failed: the file exceeds the server's upload size limit.", "error");
+      } else {
+        push("Upload failed. Check your connection and selected subject, then try again.", "error");
+      }
     }
   }
 

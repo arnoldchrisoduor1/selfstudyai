@@ -14,7 +14,7 @@ services:
       API_PORT: "8080"
       DATABASE_URL: sqlite:///data/selfstudy.db?mode=rwc
       FILES_DIR: /data/files
-      MAX_UPLOAD_BYTES: "52428800"
+      MAX_UPLOAD_BYTES: "104857600"
       FLAGS_ENABLE_ALL: "1"
       CORS_ORIGINS: https://ssai.digital-wilderness.org
     ports:

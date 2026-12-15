@@ -70,6 +70,7 @@ struct EmbeddingsResponse {
 
 #[derive(Deserialize)]
 struct EmbeddingItem {
+    index: usize,
     embedding: Vec<f32>,
 }
 
@@ -95,6 +96,9 @@ struct ChatChoiceMessage {
 #[async_trait]
 impl Provider for OpenAiCompatibleProvider {
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, AiError> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
         let url = format!("{}/v1/embeddings", self.base_url);
         let headers = self.auth_headers()?;
         let body = serde_json::json!({
@@ -107,6 +111,7 @@ impl Provider for OpenAiCompatibleProvider {
             .post(&url)
             .headers(headers)
             .json(&body)
+            .timeout(std::time::Duration::from_secs(120))
             .send()
             .await
             .map_err(|e| {
@@ -135,7 +140,15 @@ impl Provider for OpenAiCompatibleProvider {
             ))
         })?;
 
-        Ok(parsed.data.into_iter().map(|d| d.embedding).collect())
+        if parsed.data.len() != texts.len() {
+            return Err(AiError::request("embeddings response count does not match input"));
+        }
+        let mut data = parsed.data;
+        data.sort_unstable_by_key(|item| item.index);
+        if data.iter().enumerate().any(|(index, item)| item.index != index) {
+            return Err(AiError::request("embeddings response contains invalid or duplicate indices"));
+        }
+        Ok(data.into_iter().map(|item| item.embedding).collect())
     }
 
     async fn chat(&self, messages: &[ChatMessage]) -> Result<String, AiError> {

@@ -103,6 +103,10 @@ npm run dev:landing
 
 API: `127.0.0.1:18080`. SQLite: `data/selfstudy.db`. Postgres: `postgres://` URL selects Postgres. Migrations `001`–`006` on connect. `--seed` loads one local subject from the sample note. `APP_ENV=production` refuses that command with `seed refused in production`.
 
+To enable all install-level feature flags for local testing, add
+`FLAGS_ENABLE_ALL=1` to `.env` and restart the API. Enabled flags persist in the
+database, and user-specific overrides take precedence.
+
 Docker (Nginx `8088`):
 
 ```bash
@@ -116,6 +120,56 @@ docker compose up --build
 | `http://localhost:8088/healthz` | API |
 
 Set `NEXT_PUBLIC_APP_URL=http://localhost:8088/app/` when building landing for compose.
+
+### PDF extraction and embeddings
+
+PDF ingestion uses `pdfium-render` with PDFium **8179** (ABI pinned in
+`crates/ingest/Cargo.toml`). Docker images include the matching checksum-verified
+Linux library and its licenses. No Ollama installation is required; embeddings
+continue to use the default provider selected in Settings.
+
+Uploads default to a 100 MiB file limit. Set `MAX_UPLOAD_BYTES` on the API
+to change it, and restart the API for the change to take effect. Reverse proxies
+may also impose their own request-size limits. New installations seed an
+OpenRouter provider without an API key, and the provider form is prefilled with
+the same settings. Enter your key in Settings and select the provider as default.
+Existing providers are left unchanged; no key is included in the repository.
+
+On Windows x64, install the native library once from the repository root:
+
+```powershell
+.\scripts\setup-pdfium.ps1
+$env:PDFIUM_LIBRARY_PATH = (Resolve-Path .\native\pdfium\pdfium.dll).Path
+```
+
+Set that environment variable in the terminal used to launch the API or desktop
+development app, or add its absolute value to the API's `.env`. The DLL can also
+sit beside the executable or in its `pdfium` subdirectory. Running the API from
+the repository root also discovers `native\pdfium`. Desktop installers bundle
+that directory, including licenses; run the setup script before building them.
+Other platforms must supply a matching PDFium 8179 library through
+`PDFIUM_LIBRARY_PATH` or the system loader. Missing or incompatible libraries
+fail PDF ingestion explicitly; other document types remain available.
+
+Extraction opens each PDF once for text, metadata, and bookmarks. Every nonempty
+page is assigned once, including front matter and pages between bookmarks.
+Same-page headings retain their topic hierarchy but share a single page owner;
+intra-page heading segmentation is not performed. Repeated short boundary lines
+and standalone numeric page numbers are removed conservatively from the outer
+5% page margins on longer PDFs;
+body line breaks and indentation are preserved. Complex column reading order,
+equations, tables, and scanned pages still have extraction limitations. OCR
+remains an explicit option and requires `OCR_COMMAND`.
+
+Content writes use one transaction per source; embedding vectors use atomic
+batch upserts. Embeddings use batches of 32 with at most two requests in flight
+across ingestion jobs, validate vector counts/dimensions/values, and report
+batch progress. OpenAI-compatible responses are matched by their input index.
+Embedding HTTP requests time out after two minutes. Info logs record parsing,
+content-storage, and embedding durations for performance diagnosis.
+The configured provider and model are not changed. Re-upload previously ingested
+PDFs to recover pages lost by the old bookmark parser; re-embedding alone cannot
+recover missing text.
 
 ## Checks
 

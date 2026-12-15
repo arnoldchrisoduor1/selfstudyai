@@ -113,16 +113,11 @@ fn grow_to_token_target(
 }
 
 fn word_boundary_at_token_offset(text: &str, start: usize, target_words: usize) -> usize {
-    let slice = &text[start..];
-    let mut byte = start;
-    for (i, word) in slice.split_whitespace().enumerate() {
-        byte += word.len();
-        if i + 1 >= target_words {
-            return byte.min(text.len());
-        }
-        byte += 1;
-    }
-    text.len()
+    text[start..]
+        .split_whitespace()
+        .nth(target_words.saturating_sub(1))
+        .map(|word| word.as_ptr() as usize - text.as_ptr() as usize + word.len())
+        .unwrap_or(text.len())
 }
 
 fn rewind_for_overlap(text: &str, chunk_start: usize, chunk_end: usize, overlap: i32) -> usize {
@@ -139,10 +134,7 @@ fn rewind_for_overlap(text: &str, chunk_start: usize, chunk_end: usize, overlap:
         return chunk_end;
     }
     let anchor = words[words.len() - take];
-    chunk
-        .rfind(anchor)
-        .map(|pos| chunk_start + pos)
-        .unwrap_or(chunk_end)
+    anchor.as_ptr() as usize - text.as_ptr() as usize
 }
 
 fn sentence_boundaries(text: &str) -> Vec<usize> {

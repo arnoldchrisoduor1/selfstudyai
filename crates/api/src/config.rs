@@ -37,7 +37,7 @@ impl Config {
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("data/files"));
         let max_upload_bytes = std::env::var("MAX_UPLOAD_BYTES")
-            .unwrap_or_else(|_| (50 * 1024 * 1024).to_string())
+            .unwrap_or_else(|_| (100 * 1024 * 1024).to_string())
             .parse::<usize>()
             .context("MAX_UPLOAD_BYTES is not a valid size")?;
 

@@ -3,7 +3,7 @@
 export const libraryPlaceholder = {
   storage: "1.8 GB",
   storageDetail: "Local & cloud mirrored",
-  uploadHint: "PDF, EPUB, Markdown, slides · up to 250 MB",
+  uploadHint: "PDF, EPUB, Markdown and text · size limit set by the server",
   fsrsFooter: "Automatic FSRS v4 parameter tuning enabled",
   encryption: "End-to-end encryption active",
   encryptionDetail: "Notes and cards encrypted before sync",

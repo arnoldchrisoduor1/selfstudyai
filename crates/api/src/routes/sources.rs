@@ -1,5 +1,5 @@
 use axum::body::Bytes;
-use axum::extract::{Multipart, Path, Query, State};
+use axum::extract::{multipart::MultipartError, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde::Deserialize;
@@ -17,6 +17,21 @@ use storage::{SourceRepository, SubjectRepository};
 #[derive(Debug, Deserialize)]
 pub struct ListQuery {
     pub subject_id: Option<String>,
+}
+
+fn upload_size_error(max_upload_bytes: usize) -> ApiError {
+    ApiError::PayloadTooLarge(format!(
+        "File exceeds the upload limit of {} bytes.",
+        max_upload_bytes
+    ))
+}
+
+fn multipart_error(err: MultipartError, max_upload_bytes: usize) -> ApiError {
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        upload_size_error(max_upload_bytes)
+    } else {
+        ApiError::Invalid("multipart invalid")
+    }
 }
 
 pub async fn list(
@@ -74,7 +89,7 @@ pub async fn upload(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|_| ApiError::Invalid("multipart invalid"))?
+        .map_err(|err| multipart_error(err, state.max_upload_bytes))?
     {
         let name = field.name().unwrap_or("").to_owned();
         match name.as_str() {
@@ -124,9 +139,9 @@ pub async fn upload(
                 let data = field
                     .bytes()
                     .await
-                    .map_err(|_| ApiError::Invalid("file invalid"))?;
+                    .map_err(|err| multipart_error(err, state.max_upload_bytes))?;
                 if data.len() > state.max_upload_bytes {
-                    return Err(ApiError::Invalid("file exceeds max upload size"));
+                    return Err(upload_size_error(state.max_upload_bytes));
                 }
                 bytes = Some(data.to_vec());
             }

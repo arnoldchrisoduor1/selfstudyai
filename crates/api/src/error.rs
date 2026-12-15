@@ -10,6 +10,7 @@ pub enum ApiError {
     Unauthorized,
     Invalid(&'static str),
     InvalidOwned(String),
+    PayloadTooLarge(String),
     Conflict,
     PaymentRequired(&'static str),
     Storage(StorageError),
@@ -48,6 +49,10 @@ impl IntoResponse for ApiError {
             Self::InvalidOwned(message) => (
                 StatusCode::BAD_REQUEST,
                 json!({ "error": "invalid", "message": message }),
+            ),
+            Self::PayloadTooLarge(message) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({ "error": "file_too_large", "message": message }),
             ),
             Self::Conflict => (StatusCode::CONFLICT, json!({ "error": "conflict" })),
             Self::PaymentRequired(message) => (

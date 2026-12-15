@@ -17,13 +17,13 @@ export function ProvidersPanel() {
   const { push } = useToast();
   const { signedIn } = useAuth();
   const { providers, status, reload, create, update, remove, test, setDefault } = useProviders();
-  const [name, setName] = useState("Mock");
-  const [kind, setKind] = useState("mock");
-  const [baseUrl, setBaseUrl] = useState("");
+  const [name, setName] = useState("OpenRouter");
+  const [kind, setKind] = useState("openai_compatible");
+  const [baseUrl, setBaseUrl] = useState("https://openrouter.ai/api");
   const [apiKey, setApiKey] = useState("");
-  const [chatModel, setChatModel] = useState("mock-chat");
-  const [embeddingModel, setEmbeddingModel] = useState("mock-embed");
-  const [dims, setDims] = useState("32");
+  const [chatModel, setChatModel] = useState("deepseek/deepseek-v4.1-flash");
+  const [embeddingModel, setEmbeddingModel] = useState("openai/text-embedding-3-small");
+  const [dims, setDims] = useState("1536");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [reembedWarning, setReembedWarning] = useState(false);
 
@@ -119,7 +119,7 @@ export function ProvidersPanel() {
         {editingId ? "Update provider" : "Add provider"}
       </Button>
       {providers.length === 0 ? (
-        <EmptyState title="No providers" message="Add a mock provider for local testing." />
+        <EmptyState title="No providers" message="Add a provider to use AI features." />
       ) : (
         <DataTable
           rows={providers}

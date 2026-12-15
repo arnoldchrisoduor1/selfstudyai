@@ -175,6 +175,7 @@ fn err_to_string(err: &ApiError) -> String {
     match err {
         ApiError::Invalid(m) => (*m).to_owned(),
         ApiError::InvalidOwned(m) => m.clone(),
+        ApiError::PayloadTooLarge(m) => m.clone(),
         ApiError::Upstream(m) => m.clone(),
         ApiError::NotFound => "not_found".into(),
         ApiError::Unauthorized => "unauthorized".into(),

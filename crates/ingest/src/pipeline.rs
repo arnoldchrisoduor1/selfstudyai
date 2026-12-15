@@ -1,6 +1,7 @@
 use crate::chunk::chunk_document;
 use crate::error::IngestError;
-use crate::parser::parser_for;
+use crate::meta::{document_meta, DocumentMeta};
+use crate::parser::{parser_for, PdfParser};
 use crate::types::ChunkDraft;
 
 #[derive(Debug)]
@@ -8,6 +9,7 @@ pub struct PipelineResult {
     pub title: String,
     pub topics: Vec<(String, Option<usize>, bool)>,
     pub chunks: Vec<ChunkDraft>,
+    pub metadata: DocumentMeta,
 }
 
 pub fn run_pipeline(bytes: &[u8], file_name: &str) -> Result<PipelineResult, IngestError> {
@@ -29,7 +31,14 @@ fn run_pipeline_inner(
         parser_for(file_name)
     }
     .ok_or_else(|| IngestError::UnsupportedFormat(file_name.to_string()))?;
-    let doc = parser.parse(bytes, file_name)?;
+    let (doc, metadata) = if file_name.to_ascii_lowercase().ends_with(".pdf") {
+        PdfParser.parse_with_metadata(bytes, file_name)?
+    } else {
+        (
+            parser.parse(bytes, file_name)?,
+            document_meta(bytes, file_name),
+        )
+    };
     let chunks = chunk_document(&doc, 500, 50);
     let topics = doc
         .topics
@@ -40,5 +49,6 @@ fn run_pipeline_inner(
         title: doc.title,
         topics,
         chunks,
+        metadata,
     })
 }

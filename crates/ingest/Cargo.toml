@@ -10,8 +10,7 @@ description = "Document parsing and chunking for study sources."
 thiserror = { workspace = true }
 sha2 = "0.10"
 hex = "0.4"
-pdf-extract = "0.9"
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }
 lopdf = "0.36"
-indexmap = "2"
 epub = "2.1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
