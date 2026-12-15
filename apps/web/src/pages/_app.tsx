@@ -60,7 +60,12 @@ export default function App({ Component, pageProps }: AppProps) {
   return (
     <div className={`${sans.variable} ${mono.variable} min-h-screen bg-background font-sans text-foreground`}>
       <ToastProvider>
-        <AppShell title="Self-Study AI" items={items} header={<ShellTopBar dueToday={due} />}>
+        <AppShell
+          title="Self-Study AI"
+          items={items}
+          header={<ShellTopBar dueToday={due} />}
+          onNavigate={(href) => void router.push(href.slice(basePath.length))}
+        >
           <Component {...pageProps} />
         </AppShell>
       </ToastProvider>

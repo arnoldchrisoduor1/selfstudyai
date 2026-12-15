@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import { useRouter } from "next/router";
 
 import { AnswerEditor } from "@self-study/ui/AnswerEditor";
 import { BurstProgress } from "@self-study/ui/BurstProgress";
@@ -6,8 +8,9 @@ import { Button } from "@self-study/ui/Button";
 import { EmptyState } from "@self-study/ui/EmptyState";
 import { ErrorState } from "@self-study/ui/ErrorState";
 import { FeedbackPanel } from "@self-study/ui/FeedbackPanel";
+import { Icon } from "@self-study/ui/Icon";
+import { QuestionSkeleton } from "@self-study/ui/LoadingSkeletons";
 import { SourceSnippet } from "@self-study/ui/SourceSnippet";
-import { Loader } from "@self-study/ui/Loader";
 import { OptionList } from "@self-study/ui/OptionList";
 import { QuestionCard } from "@self-study/ui/QuestionCard";
 import { useToast } from "@self-study/ui/useToast";
@@ -28,6 +31,7 @@ import {
   type RatingIntervals,
 } from "@/lib/api-client";
 import { setActiveSessionId } from "@/lib/active-session";
+import { basePath } from "@/lib/nav";
 import { useChunkSourceSnippet } from "@/hooks/useChunkSourceSnippet";
 
 export interface StudySessionSectionProps {
@@ -36,6 +40,7 @@ export interface StudySessionSectionProps {
 
 export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
   const { push } = useToast();
+  const router = useRouter();
 
   useEffect(() => {
     setActiveSessionId(sessionId);
@@ -47,6 +52,7 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
   const [feedback, setFeedback] = useState<AnswerResponse | null>(null);
   const [summary, setSummary] = useState(false);
   const [localAnswered, setLocalAnswered] = useState<string[]>([]);
+  const [scores, setScores] = useState<number[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [startedAt, setStartedAt] = useState(() => Date.now());
   const [ratingsOn, setRatingsOn] = useState(false);
@@ -60,6 +66,7 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
       .then((next) => {
         setBurst(next);
         setLocalAnswered(next.answered_ids);
+        setScores([]);
         setActiveId(null);
         setSelected(null);
         setWritten("");
@@ -131,6 +138,7 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
       });
       setActiveId(current.id);
       setFeedback(result);
+      setScores((prev) => [...prev, result.attempt.score]);
       setLocalAnswered((prev) => (prev.includes(current.id) ? prev : [...prev, current.id]));
     } catch {
       push("Could not submit answer", "error");
@@ -153,7 +161,7 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
     try {
       await buryCard(current.id);
       setLocalAnswered((prev) => (prev.includes(current.id) ? prev : [...prev, current.id]));
-      push("Buried until tomorrow", "success");
+      push("Hidden until tomorrow", "success");
       nextQuestion();
     } catch {
       push("Could not bury card", "error");
@@ -182,6 +190,7 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
       await endSession(sessionId);
       setActiveSessionId(null);
       push("Session ended", "success");
+      void router.push(`${basePath}/study/`);
     } catch {
       push("Could not end session", "error");
     }
@@ -202,32 +211,68 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [current, feedback]);
 
-  if (status === "loading") return <Loader label="Loading questions" />;
+  if (status === "loading") return <QuestionSkeleton label="Loading your questions" />;
   if (status === "error") {
     return (
       <section data-testid="study-session">
-        <ErrorState title="Session unavailable" message="Could not load the burst." onRetry={loadBurst} />
+        <ErrorState title="Session unavailable" message="We couldn't load your questions. Check your connection and try again." onRetry={loadBurst} />
       </section>
     );
   }
   if (!burst) return null;
 
   if (summary) {
+    const total = burst.questions.length;
+    const correct = scores.filter((score) => score >= 0.7).length;
+    const average = scores.length ? Math.round((scores.reduce((sum, score) => sum + score, 0) / scores.length) * 100) : null;
     return (
-      <section className="flex max-w-3xl flex-col gap-lg" data-testid="burst-summary">
-        <h1 className="font-heading text-3xl font-semibold">Burst complete</h1>
-        <p className="text-muted-foreground">
-          Finished burst {burst.burst_index + 1} with {burst.questions.length} questions.
-        </p>
+      <motion.section
+        initial={{ opacity: 0, y: 16 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.25 }}
+        className="flex max-w-3xl flex-col gap-lg rounded-card border border-border bg-surface p-lg shadow-sm"
+        data-testid="burst-summary"
+      >
+        <div className="flex items-center gap-md">
+          <motion.span
+            initial={{ scale: 0.4, rotate: -20 }}
+            animate={{ scale: 1, rotate: 0 }}
+            transition={{ type: "spring", stiffness: 300, damping: 14, delay: 0.1 }}
+            className="inline-flex h-14 w-14 items-center justify-center rounded-full bg-status-strong-bg text-status-strong"
+          >
+            <Icon name="check_circle" size="lg" />
+          </motion.span>
+          <div>
+            <h1 className="font-heading text-headline-lg font-semibold text-foreground">Question set complete</h1>
+            <p className="text-body-lg text-text-muted">
+              You answered {total} question{total === 1 ? "" : "s"}.
+            </p>
+          </div>
+        </div>
+        {average != null ? (
+          <div className="grid grid-cols-2 gap-md">
+            <div className="rounded-md border border-border bg-surface-dim p-md">
+              <p className="text-headline-lg font-bold text-foreground">
+                {correct}/{scores.length}
+              </p>
+              <p className="text-body-md text-text-muted">answered well</p>
+            </div>
+            <div className="rounded-md border border-border bg-surface-dim p-md">
+              <p className="text-headline-lg font-bold text-foreground">{average}%</p>
+              <p className="text-body-md text-text-muted">average score</p>
+            </div>
+          </div>
+        ) : null}
         <div className="flex flex-wrap gap-md">
           <Button onClick={nextBurst} data-testid="next-burst">
-            Next burst
+            Next set of questions
+            <Icon name="arrow_forward" size="sm" />
           </Button>
           <Button variant="secondary" onClick={finish} data-testid="end-session">
-            End session
+            Finish for today
           </Button>
         </div>
-      </section>
+      </motion.section>
     );
   }
 
@@ -235,8 +280,8 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
     return (
       <section className="flex flex-col gap-md" data-testid="study-session">
         <EmptyState
-          title="No questions"
-          message="No due reviews or generation returned nothing for this burst."
+          title="Nothing to practise right now"
+          message="No questions are due and none could be generated. Try again, or pick different topics."
           data-testid="empty-state"
         />
         <Button onClick={loadBurst} data-testid="retry-burst">
@@ -258,6 +303,13 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
         showStepDots={quizTotal > 1 && quizTotal <= 20}
         data-testid="burst-progress"
       />
+      <motion.div
+        key={current.id}
+        initial={{ opacity: 0, x: 24 }}
+        animate={{ opacity: 1, x: 0 }}
+        transition={{ duration: 0.25, ease: [0.2, 0, 0, 1] }}
+        className="flex flex-col gap-lg"
+      >
       <QuestionCard
         stem={current.stem}
         kind={current.kind}
@@ -270,6 +322,7 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
             options={options}
             value={selected}
             onChange={setSelected}
+            showShortcuts
             data-testid="option-list"
           />
         ) : null}
@@ -280,26 +333,80 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
             data-testid="answer-editor"
           />
         ) : null}
+        {feedback ? (
+          <div className="rounded-md border border-border bg-surface-dim p-md" data-testid="your-answer">
+            <p className="text-label-md font-semibold uppercase tracking-wide text-text-muted">Your answer</p>
+            <p className="mt-xs whitespace-pre-wrap text-body-lg text-foreground">
+              {(current.kind === "mcq" ? selected : written) || "—"}
+            </p>
+          </div>
+        ) : null}
       </QuestionCard>
 
       {!feedback ? (
         ratingsOn ? (
-          <div className="flex flex-wrap gap-md">
-            {(["again", "hard", "good", "easy"] as const).map((rating) => (
+          <div className="flex flex-col gap-sm">
+            <p className="text-body-sm text-text-muted">
+              How well did you know this? Your choice sets when the card returns (days shown on each
+              button).
+            </p>
+            <div className="flex flex-wrap gap-md">
+              {(
+                [
+                  {
+                    id: "again" as const,
+                    label: "Forgot",
+                    hint: "Blank or wrong — show again soon",
+                  },
+                  {
+                    id: "hard" as const,
+                    label: "Hard",
+                    hint: "Got it with struggle — shorter wait",
+                  },
+                  {
+                    id: "good" as const,
+                    label: "Got it",
+                    hint: "Normal recall — standard wait",
+                  },
+                  {
+                    id: "easy" as const,
+                    label: "Too easy",
+                    hint: "Effortless — longer wait",
+                  },
+                ] as const
+              ).map((rating) => (
+                <Button
+                  key={rating.id}
+                  title={rating.hint}
+                  onClick={() => onSubmit(rating.id)}
+                  data-testid={`rate-${rating.id}`}
+                  disabled={
+                    !intervals || (current.kind === "mcq" ? !selected : written.trim().length === 0)
+                  }
+                >
+                  <span className="flex flex-col items-start gap-xs text-left">
+                    <span>
+                      {rating.label}
+                      {intervals ? ` · ${intervals[rating.id]}d` : ""}
+                    </span>
+                    <span className="text-label-sm font-normal opacity-80">{rating.hint}</span>
+                  </span>
+                </Button>
+              ))}
               <Button
-                key={rating}
-                onClick={() => onSubmit(rating)}
-                data-testid={`rate-${rating}`}
-                disabled={
-                  !intervals || (current.kind === "mcq" ? !selected : written.trim().length === 0)
-                }
+                variant="secondary"
+                title="Hide this card until later today"
+                onClick={onBury}
+                data-testid="bury-card"
               >
-                {rating} {intervals ? `${intervals[rating]}d` : ""}
+                <span className="flex flex-col items-start gap-xs text-left">
+                  <span>Skip for now</span>
+                  <span className="text-label-sm font-normal opacity-80">
+                    Hide until later today
+                  </span>
+                </span>
               </Button>
-            ))}
-            <Button variant="secondary" onClick={onBury} data-testid="bury-card">
-              Bury
-            </Button>
+            </div>
           </div>
         ) : (
           <Button
@@ -307,7 +414,7 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
             data-testid="submit-answer"
             disabled={current.kind === "mcq" ? !selected : written.trim().length === 0}
           >
-            Submit answer
+            Check answer
           </Button>
         )
       ) : (
@@ -340,18 +447,19 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
           />
           <div className="flex flex-wrap gap-md">
             <Button
-              variant="secondary"
+              variant="quiet"
               data-testid="flag-question"
               onClick={async () => {
                 try {
                   await flagQuestion(current.id);
-                  push("Question flagged", "warning");
+                  push("Thanks — we'll review this question", "warning");
                 } catch {
-                  push("Could not flag", "error");
+                  push("Could not report the question", "error");
                 }
               }}
             >
-              Flag
+              <Icon name="flag" size="sm" />
+              Report a problem
             </Button>
             <Button
               variant="secondary"
@@ -359,24 +467,28 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
               onClick={async () => {
                 try {
                   await toggleGold(current.id, true);
-                  push("Marked gold", "success");
+                  push("Pinned as a key question", "success");
                 } catch {
-                  push("Could not mark gold", "error");
+                  push("Could not pin the question", "error");
                 }
               }}
             >
-              Mark gold
+              <Icon name="star" size="sm" />
+              Pin as key question
             </Button>
             <Button
               type="button"
+              className="ml-auto"
               onClick={() => nextQuestion()}
               data-testid="next-question"
             >
               Continue
+              <Icon name="arrow_forward" size="sm" />
             </Button>
           </div>
         </>
       )}
+      </motion.div>
     </section>
   );
 }

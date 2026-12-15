@@ -23,6 +23,7 @@ const nextConfig = {
       ...config.resolve.alias,
       react: path.join(rootDir, "node_modules/react"),
       "react-dom": path.join(rootDir, "node_modules/react-dom"),
+      "framer-motion": path.join(rootDir, "node_modules/framer-motion"),
       "@self-study/ui": path.join(rootDir, "packages/ui/src"),
     };
     return config;

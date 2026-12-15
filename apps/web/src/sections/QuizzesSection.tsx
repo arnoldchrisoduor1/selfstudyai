@@ -9,7 +9,7 @@ import { ErrorState } from "@self-study/ui/ErrorState";
 import { FilterChip } from "@self-study/ui/FilterChip";
 import { Icon } from "@self-study/ui/Icon";
 import { Input } from "@self-study/ui/Input";
-import { Loader } from "@self-study/ui/Loader";
+import { CardListSkeleton } from "@self-study/ui/LoadingSkeletons";
 import { ProgressBar } from "@self-study/ui/ProgressBar";
 import { SegmentedControl } from "@self-study/ui/SegmentedControl";
 import { Select } from "@self-study/ui/Select";
@@ -171,14 +171,10 @@ export function QuizzesSection() {
   useEffect(() => {
     if (!router.isReady || status !== "ready") return;
     const fromSubject = typeof router.query.subject_id === "string" ? router.query.subject_id : "";
-    const fromTopic = typeof router.query.topic_id === "string" ? router.query.topic_id : "";
     if (fromSubject && subjects.some((row) => row.id === fromSubject)) {
       setSubjectId(fromSubject);
     }
-    if (fromTopic) {
-      setSelectedTopicIds([fromTopic]);
-    }
-  }, [router.isReady, router.query.subject_id, router.query.topic_id, status, subjects]);
+  }, [router.isReady, router.query.subject_id, status, subjects]);
 
   const names = useMemo(() => new Map(subjects.map((subject) => [subject.id, subject.name])), [subjects]);
   const subjectSources = useMemo(
@@ -221,6 +217,20 @@ export function QuizzesSection() {
           });
         });
         setSyllabusMastery(mastery);
+        const known = new Set(topics.map((topic) => topic.id));
+        const fromTopics =
+          typeof router.query.topic_ids === "string"
+            ? router.query.topic_ids
+                .split(",")
+                .map((id) => id.trim())
+                .filter((id) => id && known.has(id))
+            : [];
+        const fromTopic =
+          typeof router.query.topic_id === "string" && known.has(router.query.topic_id)
+            ? [router.query.topic_id]
+            : [];
+        const seeded = fromTopics.length > 0 ? fromTopics : fromTopic;
+        if (seeded.length > 0) setSelectedTopicIds(seeded);
       })
       .catch(() => {
         if (live) {
@@ -232,7 +242,7 @@ export function QuizzesSection() {
     return () => {
       live = false;
     };
-  }, [subjectId, sourceId, subjectSources]);
+  }, [subjectId, sourceId, subjectSources, router.query.topic_id, router.query.topic_ids]);
 
   const bankCountByTopicId = useMemo(() => {
     const counts = new Map<string, number>();
@@ -403,7 +413,7 @@ export function QuizzesSection() {
     }
   }
 
-  if (status === "loading") return <Loader label="Loading quizzes" />;
+  if (status === "loading") return <CardListSkeleton label="Loading your quizzes" />;
   if (status === "error") return <ErrorState title="Quizzes unavailable" message="The API did not respond." />;
   if (!subjects.length) return <EmptyState title="No subjects" message="Create a subject before generating a quiz." />;
 
@@ -411,9 +421,9 @@ export function QuizzesSection() {
     <section className="flex w-full min-w-0 flex-col gap-lg pb-xl" data-testid="quizzes">
       <header className="flex flex-col justify-between gap-md lg:flex-row lg:items-start">
         <div className="flex flex-col gap-xs">
-          <h1 className="font-heading text-headline-lg text-foreground">Quizzes &amp; Assessments</h1>
+          <h1 className="font-heading text-headline-lg text-foreground">Quizzes</h1>
           <p className="text-body-md text-text-muted">
-            Generate and complete targeted assessments across your curriculum.
+            Test yourself on the topics you choose. Pick a scope, and we&apos;ll build a quiz from your materials.
           </p>
         </div>
         <div className="grid w-full grid-cols-1 gap-sm sm:grid-cols-2 lg:w-auto">
@@ -428,7 +438,7 @@ export function QuizzesSection() {
                   <Badge label={`${Math.round(retentionReport.retention * 100)}% retained`} tone="review" />
                 ) : null}
               </div>
-              <p className="text-label-sm text-text-muted">Mastered concepts · High-yield retained</p>
+              <p className="text-label-md text-text-muted">Key questions mastered</p>
             </div>
           </Card>
           <Card className="flex min-w-0 items-center gap-sm p-sm lg:min-w-60">
@@ -462,7 +472,7 @@ export function QuizzesSection() {
               {openSession
                 ? openSession.answered_count != null && openSession.quiz_length
                   ? `${names.get(openSession.subject_id) ?? "Subject"} quiz · ${openSession.answered_count} of ${openSession.quiz_length} answered`
-                  : `${names.get(openSession.subject_id) ?? "Subject"} quiz · burst ${openSession.burst_size}`
+                  : `${names.get(openSession.subject_id) ?? "Subject"} quiz · ${openSession.burst_size} questions`
                 : "No quiz in progress"}
             </p>
             {openSession ? (
@@ -472,17 +482,16 @@ export function QuizzesSection() {
                 <p className="text-body-sm text-text-muted">In progress</p>
               )
             ) : (
-              <p className="text-body-sm text-text-muted">Start or resume a quiz from below.</p>
+              <p className="text-body-sm text-text-muted">Create a quiz below to get started.</p>
             )}
           </div>
         </div>
         <Button
           disabled={!openSession || starting}
-          title={openSession ? undefined : "Coming soon"}
           className="disabled:opacity-100"
           onClick={() => openSession && resume(openSession.id)}
         >
-          Resume
+        {openSession ? "Resume quiz" : "Resume"}
           <Icon name="arrow_forward" size="sm" />
         </Button>
       </Card>
@@ -493,9 +502,9 @@ export function QuizzesSection() {
             <Icon name="auto_awesome" size="sm" />
           </span>
           <div>
-            <h2 className="font-heading text-body-lg font-semibold text-foreground">Create a quiz</h2>
-            <p className="text-label-sm text-text-muted">
-              Generate targeted practice questions from your notes and sources.
+            <h2 className="font-heading text-body-lg font-semibold text-foreground">Build a quiz</h2>
+            <p className="text-label-md text-text-muted">
+              Choose what to cover and how many questions you want.
             </p>
           </div>
         </div>
@@ -526,11 +535,11 @@ export function QuizzesSection() {
               </div>
             </div>
             <SegmentedControl
-              label="Source"
+              label="Questions from"
               value={grounding}
               onChange={setGrounding}
               options={[
-                { value: "notes", label: "My notes" },
+                { value: "notes", label: "My materials" },
                 { value: "online", label: "Online material" },
               ]}
             />
@@ -664,7 +673,7 @@ export function QuizzesSection() {
               }
             >
               <Icon name="bolt" size="sm" />
-              {starting ? "Starting…" : "Generate & start"}
+              {starting ? "Building your quiz…" : "Create & start quiz"}
             </Button>
           </div>
         </div>

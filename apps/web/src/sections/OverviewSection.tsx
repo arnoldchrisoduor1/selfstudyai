@@ -232,25 +232,25 @@ function Metric({
   detail: string;
 }) {
   return (
-    <Card className="flex min-w-0 flex-col justify-between rounded-card p-md shadow-sm">
+    <Card className="flex min-w-0 flex-col justify-between rounded-card p-md shadow-sm transition-shadow duration-fast hover:shadow-md">
       <div>
-        <span className="truncate text-label-sm font-semibold uppercase tracking-wide text-text-muted">{label}</span>
+        <span className="truncate text-label-md font-semibold text-text-muted">{label}</span>
         <div className="mt-xs flex items-baseline gap-xs">
-          <span className="truncate text-headline-md font-bold leading-none text-foreground">{value}</span>
+          <span className="truncate text-headline-lg font-bold leading-none text-foreground">{value}</span>
           {suffix ? <span className="text-body-sm text-text-muted">{suffix}</span> : null}
         </div>
       </div>
       <div className="mt-sm border-t border-border pt-xs">
         {delta ? (
           <div
-            className={`flex items-center gap-xs truncate text-label-sm font-semibold leading-tight ${
+            className={`flex items-center gap-xs truncate text-label-md font-semibold leading-tight ${
               deltaTone === "review" ? "text-status-review" : "text-primary"
             }`}
           >
             {delta}
           </div>
         ) : null}
-        <p className="mt-xs truncate text-label-sm leading-tight text-text-muted">{detail}</p>
+        <p className="mt-xs truncate text-label-md leading-tight text-text-muted">{detail}</p>
       </div>
     </Card>
   );
@@ -388,8 +388,8 @@ function OverviewLoadingSkeleton() {
         </div>
         <Skeleton className="h-[4.5rem] w-full max-w-sm shrink-0 rounded-card" />
       </div>
-      <div className="grid grid-cols-1 gap-md md:grid-cols-2 min-[949px]:grid-cols-5">
-        {Array.from({ length: 5 }, (_, index) => (
+      <div className="grid grid-cols-1 gap-md sm:grid-cols-2 min-[949px]:grid-cols-4">
+        {Array.from({ length: 4 }, (_, index) => (
           <Skeleton key={index} className="h-28 rounded-card" />
         ))}
       </div>
@@ -593,8 +593,6 @@ export function OverviewSection() {
   const goal = live?.goal ?? null;
   const todayPct =
     answered != null && goal != null && goal > 0 ? Math.round((answered / goal) * 100) : 0;
-  const subjectCountLabel =
-    subjectsDue != null ? String(subjectsDue) : subjects.length > 0 ? String(subjects.length) : "—";
 
   async function resumeSubject(subjectId: string) {
     const plan = await getResumePlan(subjectId);
@@ -651,73 +649,116 @@ export function OverviewSection() {
   const displayName = live?.name;
   const goldDisplay =
     live?.goldCount != null ? String(live.goldCount) : live?.gold != null ? String(live.gold) : "—";
+  const resumeTarget = subjects
+    .flatMap((subject) => {
+      const progress = progressBySubject[subject.id];
+      return progress ? [{ subject, progress }] : [];
+    })
+    .sort((a, b) => (b.progress.last_studied_at ?? "").localeCompare(a.progress.last_studied_at ?? ""))[0];
+  const showBatch = batchLoading || Boolean(batch && (batch.title || batch.reason));
+  const showQueue = queueLoading || Boolean(decay && decay.length > 0);
+  const showUpcoming = upcomingLoading || Boolean(upcoming && upcoming.exam_on);
+  const hasSide = showBatch || showQueue || showUpcoming;
+  const weakTopics = (live?.weak ?? []).filter((topic) => topic.recent_accuracy < 0.8);
 
   return (
     <section className="flex w-full min-w-0 flex-col gap-lg" data-testid="overview">
-      <div className="flex min-w-0 flex-col justify-between gap-md md:flex-row md:items-center">
-        <div className="min-w-0">
-          <h1 className="truncate text-headline-md font-bold leading-tight text-foreground">
-            {greeting(new Date())}
-            {displayName ? `, ${displayName}` : ""}
-          </h1>
-          <p className="mt-xs text-body-md text-text-muted">
-            {due === 0 ? (
-              <>
-                Nothing due today across{" "}
-                <strong className="font-semibold text-foreground">{subjectCountLabel} subjects</strong>.
-              </>
-            ) : due != null ? (
-              <>
-                You have <strong className="font-semibold text-foreground">{due} cards</strong> scheduled across{" "}
-                <strong className="font-semibold text-foreground">{subjectCountLabel} subjects</strong> today.
-              </>
-            ) : (
-              <>Today&apos;s schedule is unavailable.</>
-            )}
-          </p>
-        </div>
-        <Card className="flex shrink-0 items-center gap-md rounded-card px-md py-sm shadow-sm">
-          <div className="flex items-center gap-sm">
-            <span className="inline-flex h-logo w-logo items-center justify-center rounded-md border border-status-review-border bg-status-review-bg text-status-review">
-              <Icon name="local_fire_department" size="sm" />
-            </span>
-            <span className="flex flex-col">
-              <span className="text-body-md font-bold leading-tight text-foreground">
-                {streak != null ? `${streak}-day streak` : "—"}
-              </span>
-              <span className="text-label-sm leading-tight text-text-muted">Active consistency</span>
-            </span>
+      <Card className="relative overflow-hidden rounded-card border-primary-border bg-gradient-to-br from-primary-subtle to-surface p-lg shadow-sm">
+        <div className="flex min-w-0 flex-col justify-between gap-lg min-[949px]:flex-row min-[949px]:items-center">
+          <div className="min-w-0">
+            <p className="text-label-md font-semibold uppercase tracking-wide text-primary">Today</p>
+            <h1 className="mt-xs text-headline-lg font-bold leading-tight text-foreground">
+              {greeting(new Date())}
+              {displayName ? `, ${displayName}` : ""}
+            </h1>
+            <p className="mt-xs max-w-xl text-body-lg text-text-muted">
+              {due != null && due > 0 ? (
+                <>
+                  <strong className="font-semibold text-foreground">{due} cards</strong> are due
+                  {subjectsDue != null && subjectsDue > 0 ? (
+                    <>
+                      {" "}
+                      across <strong className="font-semibold text-foreground">{subjectsDue} subjects</strong>
+                    </>
+                  ) : null}
+                  {reviewMinutes != null ? <> — about {reviewMinutes} min.</> : "."}
+                </>
+              ) : due === 0 ? (
+                <>You&apos;re all caught up — nothing is due today.</>
+              ) : (
+                <>Today&apos;s schedule is unavailable.</>
+              )}
+            </p>
+            <div className="mt-md flex flex-wrap items-center gap-sm">
+              {due != null && due > 0 ? (
+                <Button
+                  variant="primary"
+                  className="min-h-11 px-md"
+                  data-testid="overview-primary-cta"
+                  onClick={() => router.push(`${basePath}/study/?mode=review_due`)}
+                >
+                  <Icon name="play_arrow" size="sm" />
+                  Review {due} due cards
+                </Button>
+              ) : resumeTarget ? (
+                <Button
+                  variant="primary"
+                  className="min-h-11 px-md"
+                  data-testid="overview-primary-cta"
+                  onClick={() => void resumeSubject(resumeTarget.subject.id)}
+                >
+                  <Icon name="arrow_forward" size="sm" />
+                  Continue {resumeTarget.subject.name}
+                </Button>
+              ) : subjects.length === 0 ? (
+                <Button
+                  variant="primary"
+                  className="min-h-11 px-md"
+                  data-testid="overview-primary-cta"
+                  onClick={() => router.push(`${basePath}/subjects/new/`)}
+                >
+                  <Icon name="add" size="sm" />
+                  Add your first subject
+                </Button>
+              ) : null}
+              {due != null && due > 0 && resumeTarget ? (
+                <Button
+                  variant="secondary"
+                  className="min-h-11 px-md"
+                  onClick={() => void resumeSubject(resumeTarget.subject.id)}
+                >
+                  Continue {resumeTarget.subject.name}
+                </Button>
+              ) : null}
+            </div>
           </div>
-          <span className="h-logo w-px bg-border" />
-          <div className="flex items-center gap-sm">
-            <DayRing pct={todayPct} />
-            <span className="flex flex-col">
-              <span className="text-body-md font-bold leading-tight text-foreground">
-                {answered != null && goal != null ? `${answered}/${goal}` : "—"}
+          <div className="flex shrink-0 items-stretch gap-md rounded-card border border-border bg-surface p-md shadow-sm">
+            <div className="flex items-center gap-sm">
+              <span className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-status-review-border bg-status-review-bg text-status-review">
+                <Icon name="local_fire_department" />
               </span>
-              <span className="text-label-sm leading-tight text-text-muted">Cards today</span>
-            </span>
-          </div>
-        </Card>
-      </div>
-
-      <div className="grid grid-cols-1 gap-md md:grid-cols-2 min-[949px]:grid-cols-5">
-        <Metric
-          label="Knowledge Score"
-          value={dash(live?.knowledge)}
-          delta={
-            live?.knowledgeDelta != null ? (
-              <>
-                <Icon name="arrow_upward" size="sm" />
-                <span>
-                  {live.knowledgeDelta >= 0 ? "+" : ""}
-                  {live.knowledgeDelta}
+              <span className="flex flex-col">
+                <span className="text-headline-sm font-bold leading-tight text-foreground">
+                  {streak != null ? streak : "—"}
                 </span>
-              </>
-            ) : undefined
-          }
-          detail="Calculated across all subjects"
-        />
+                <span className="text-label-md leading-tight text-text-muted">day streak</span>
+              </span>
+            </div>
+            <span className="w-px bg-border" />
+            <div className="flex items-center gap-sm">
+              <DayRing pct={todayPct} />
+              <span className="flex flex-col">
+                <span className="text-headline-sm font-bold leading-tight text-foreground">
+                  {answered != null && goal != null ? `${answered}/${goal}` : "—"}
+                </span>
+                <span className="text-label-md leading-tight text-text-muted">cards today</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      <div className="grid grid-cols-1 gap-md sm:grid-cols-2 min-[949px]:grid-cols-4">
         <Metric
           label="Reviews Due"
           value={dash(due)}
@@ -760,7 +801,7 @@ export function OverviewSection() {
           detail="Earned across active sessions"
         />
         <Metric
-          label="Gold Questions"
+          label="Key questions"
           value={goldDisplay}
           deltaTone="review"
           delta={
@@ -774,12 +815,12 @@ export function OverviewSection() {
               </>
             ) : undefined
           }
-          detail="Mastered high-yield concepts"
+          detail="Pinned high-yield questions"
         />
       </div>
 
       <div className="grid grid-cols-1 gap-lg min-[949px]:grid-cols-12">
-        <div className="flex min-w-0 flex-col gap-md min-[949px]:col-span-8">
+        <div className={`flex min-w-0 flex-col gap-md ${hasSide ? "min-[949px]:col-span-8" : "min-[949px]:col-span-12"}`}>
           <div className="flex items-center justify-between gap-sm">
             <div className="flex items-center gap-sm">
               <h2 className="text-headline-sm font-bold text-foreground">Continue studying</h2>
@@ -793,12 +834,13 @@ export function OverviewSection() {
           {subjects.length === 0 ? (
             <div className="flex flex-col gap-sm">
               <EmptyState title="No subjects" message="Add a subject to continue studying." />
-              <Button variant="primary" className="self-start" onClick={() => router.push(`${basePath}/subjects/`)}>
-                Go to subjects
+              <Button variant="primary" className="self-start" onClick={() => router.push(`${basePath}/subjects/new/`)}>
+                Add a subject
               </Button>
             </div>
           ) : (
-            subjects.map((subject, index) => {
+            <div className={`grid grid-cols-1 gap-md ${hasSide ? "" : "min-[949px]:grid-cols-2"}`}>
+              {subjects.map((subject, index) => {
               const progress = progressBySubject[subject.id];
               const dot = SUBJECT_DOTS[index % SUBJECT_DOTS.length];
               const subtitle = progress?.chapter_title ?? subject.description;
@@ -866,11 +908,14 @@ export function OverviewSection() {
                   ) : null}
                 </Card>
               );
-            })
+              })}
+            </div>
           )}
         </div>
 
+        {hasSide ? (
         <div className="flex min-w-0 flex-col gap-md min-[949px]:col-span-4">
+          {showBatch ? (
           <Card className="rounded-card border-primary-border bg-primary-subtle p-md shadow-sm">
             <div className="flex items-center justify-between text-label-sm font-semibold uppercase tracking-wide text-primary">
               <span>Next recommended batch</span>
@@ -895,11 +940,11 @@ export function OverviewSection() {
                   Start batch
                 </SoonButton>
               </>
-            ) : (
-              <EmptyState title="No batch" message="Nothing recommended right now." />
-            )}
+            ) : null}
           </Card>
+          ) : null}
 
+          {showQueue ? (
           <Card className="rounded-card p-md shadow-sm">
             <p className="text-label-sm font-semibold uppercase tracking-wide text-text-muted">
               Queued by retention decay
@@ -929,11 +974,7 @@ export function OverviewSection() {
                   </div>
                 ))}
               </div>
-            ) : (
-              <div className="mt-sm">
-                <EmptyState title="Nothing due" message="No cards are queued by retention decay." />
-              </div>
-            )}
+            ) : null}
             {due != null && due > 0 ? (
               <div className="mt-sm border-t border-border pt-sm">
                 <Button
@@ -947,7 +988,9 @@ export function OverviewSection() {
               </div>
             ) : null}
           </Card>
+          ) : null}
 
+          {showUpcoming ? (
           <Card className="rounded-card p-md shadow-sm">
             <div className="flex items-center justify-between gap-sm">
               <span className="inline-flex items-center gap-xs text-label-sm font-semibold uppercase tracking-wide text-text-muted">
@@ -983,13 +1026,11 @@ export function OverviewSection() {
                   </SoonButton>
                 </div>
               </>
-            ) : (
-              <div className="mt-sm">
-                <EmptyState title="No upcoming test" message="Set an exam date on a subject to track readiness." />
-              </div>
-            )}
+            ) : null}
           </Card>
+          ) : null}
         </div>
+        ) : null}
       </div>
 
       <Card className="min-w-0 rounded-card p-lg shadow-sm">
@@ -1135,8 +1176,8 @@ export function OverviewSection() {
           </div>
           <p className="mt-xs text-body-sm text-text-muted">Gaps identified before upcoming final tests</p>
           <div className="mt-md flex flex-col gap-md">
-            {live && live.weak.length > 0 ? (
-              live.weak.map((topic) => (
+            {weakTopics.length > 0 ? (
+              weakTopics.map((topic) => (
                 <div key={topic.id} className="flex items-start justify-between gap-sm border-b border-border pb-sm">
                   <div className="min-w-0">
                     <p className="text-body-md font-semibold text-foreground">{topic.label}</p>
@@ -1156,8 +1197,8 @@ export function OverviewSection() {
               <EmptyState title="No weak topics" message="Weak areas will show up after you answer questions." />
             )}
           </div>
-          {live && live.weak.length > 0 ? (
-            <p className="mt-sm text-right text-label-sm text-text-muted">{live.weak.length} topics flagged</p>
+          {weakTopics.length > 0 ? (
+            <p className="mt-sm text-right text-label-sm text-text-muted">{weakTopics.length} topics flagged</p>
           ) : null}
           <p className="text-right text-label-sm text-text-subtle">Calculated from recent quiz responses</p>
         </Card>

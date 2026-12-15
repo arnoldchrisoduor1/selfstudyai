@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use ai::{build_provider, ProviderConfig, ProviderKind};
 use storage::{
     source_upload_key, AiProviderRepository, AiProviderSecret, BlobStore,
@@ -208,7 +210,7 @@ async fn run_ingest(
 
     if start <= stage_index("upload") {
         begin_stage(&state, source_id, "upload").await?;
-        if let Err(err) = persist_file(&state.blob, source_id, file_name, bytes).await {
+        if let Err(err) = persist_file(state.blob.as_ref(), source_id, file_name, bytes).await {
             fail_stage(&state, source_id, "upload", &err, job_id).await;
             return Err(err);
         }

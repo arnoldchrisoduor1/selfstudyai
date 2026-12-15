@@ -9,7 +9,8 @@ import { ContentChunk } from "@self-study/ui/ContentChunk";
 import { EmptyState } from "@self-study/ui/EmptyState";
 import { ErrorState } from "@self-study/ui/ErrorState";
 import { FeedbackPanel } from "@self-study/ui/FeedbackPanel";
-import { Loader } from "@self-study/ui/Loader";
+import { Icon } from "@self-study/ui/Icon";
+import { LessonSkeleton } from "@self-study/ui/LoadingSkeletons";
 import { MessageList, type MessageListItem } from "@self-study/ui/MessageList";
 import { Modal } from "@self-study/ui/Modal";
 import { OptionList } from "@self-study/ui/OptionList";
@@ -18,8 +19,6 @@ import { ProgressRail } from "@self-study/ui/ProgressRail";
 import { ProvenanceBadge, type Provenance } from "@self-study/ui/ProvenanceBadge";
 import { QuestionCard } from "@self-study/ui/QuestionCard";
 import { ResultCard } from "@self-study/ui/ResultCard";
-import { SearchInput } from "@self-study/ui/SearchInput";
-import { Skeleton } from "@self-study/ui/Skeleton";
 import { SourceSnippet } from "@self-study/ui/SourceSnippet";
 import { Textarea } from "@self-study/ui/Textarea";
 import {
@@ -42,6 +41,12 @@ import {
   type TutorSessionSummary,
   type TutorSessionView,
 } from "@/lib/api-client";
+import { ChallengePagePreview } from "@/components/ChallengePagePreview";
+import {
+  isExerciseTopic,
+  isTutorLessonTopic,
+  TutorTopicPicker,
+} from "@/components/TutorTopicPicker";
 import { useChunkSourceSnippet } from "@/hooks/useChunkSourceSnippet";
 import { basePath } from "@/lib/nav";
 
@@ -82,16 +87,31 @@ function toMessages(rows: TutorMessage[], pending: MessageListItem | null): Mess
   return pending ? [...saved, pending] : saved;
 }
 
+function resumeTopicTitle(row: TutorSessionSummary, topicById: Map<string, Topic>): string {
+  const fromApi = row.topic_title?.trim();
+  if (fromApi && fromApi !== "Topic") return fromApi;
+  const fromList = topicById.get(row.topic_id)?.title?.trim();
+  if (fromList) return fromList;
+  return "Untitled topic";
+}
+
+function resumeStepLabel(row: TutorSessionSummary): string {
+  const step = row.outline_step ?? row.step + 1;
+  const total = row.outline_total;
+  if (total != null && total > 0) return `Step ${step} of ${total}`;
+  return `Step ${Math.max(step, 1)}`;
+}
+
 export function TutorSessionSection({ sessionId }: { sessionId: string }) {
   const router = useRouter();
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [subjects, setSubjects] = useState<Subject[] | null>(null);
   const [topics, setTopics] = useState<Topic[]>([]);
+  const [topicById, setTopicById] = useState<Map<string, Topic>>(() => new Map());
   const [sessions, setSessions] = useState<TutorSessionSummary[]>([]);
   const [subjectId, setSubjectId] = useState("");
   const [topicId, setTopicId] = useState("");
-  const [topicQuery, setTopicQuery] = useState("");
   const [session, setSession] = useState<TutorSessionView | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("The tutor did not respond.");
@@ -102,6 +122,7 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
   const [pendingMessage, setPendingMessage] = useState<MessageListItem | null>(null);
   const [confirm, setConfirm] = useState<"skip_check" | "skip_topic" | null>(null);
   const [failedChat, setFailedChat] = useState<string | null>(null);
+  const [previewChallenge, setPreviewChallenge] = useState<Topic | null>(null);
   const chunkBodyRef = useRef<HTMLDivElement>(null);
   const sourceSnippetChunkId =
     session?.current_chunk?.citations?.chunk_ids?.[0] ?? session?.current_chunk?.id ?? null;
@@ -157,19 +178,29 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
   useEffect(() => {
     if (!subjectId) {
       setTopics([]);
+      setTopicById(new Map());
       return;
     }
     let live = true;
     listSources(subjectId)
       .then(async (sources) => {
-        const groups = await Promise.all(sources.map((source) => listTopics(source.id, true)));
+        // Full tree for resume titles (old API may omit topic_title); study-only for picker.
+        const groups = await Promise.all(sources.map((source) => listTopics(source.id, false)));
         if (!live) return;
         const flat = groups.flat();
+        const byId = new Map(flat.map((topic) => [topic.id, topic]));
+        setTopicById(byId);
+        const lessons = flat.filter(isTutorLessonTopic);
         setTopics(flat);
-        setTopicId((current) => (flat.some((topic) => topic.id === current) ? current : flat[0]?.id ?? ""));
+        setTopicId((current) =>
+          lessons.some((topic) => topic.id === current) ? current : lessons[0]?.id ?? "",
+        );
       })
       .catch(() => {
-        if (live) setTopics([]);
+        if (live) {
+          setTopics([]);
+          setTopicById(new Map());
+        }
       });
     return () => {
       live = false;
@@ -242,19 +273,17 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
 
   if (status === "loading") {
     return (
-      <div className="flex flex-col gap-md" data-testid="tutor-loading">
-        <Skeleton className="h-11 w-48" />
-        <Loader label="Loading tutor" />
+      <div data-testid="tutor-loading">
+        <LessonSkeleton label="Loading your tutor session" />
       </div>
     );
   }
   if (status === "error") {
     return <ErrorState title="Tutor unavailable" message={error} onRetry={() => router.reload()} />;
   }
-  const filteredTopics = topics.filter((topic) =>
-    topic.title.toLowerCase().includes(topicQuery.trim().toLowerCase()),
-  );
   const openSessions = sessions.filter((row) => row.subject_id === subjectId || !subjectId);
+  const lessonTopics = topics.filter(isTutorLessonTopic);
+  const challengeTopics = topics.filter(isExerciseTopic);
 
   if (!sessionId || !session) {
     if (!subjects || subjects.length === 0) {
@@ -268,9 +297,13 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
     }
     return (
       <section className="flex w-full min-w-0 flex-col gap-lg" data-testid="tutor-picker">
-        <PageHeader title="Tutor" eyebrow="Study" description="Pick a topic or resume an open session." />
+        <PageHeader
+          title="Tutor"
+          eyebrow="Learn"
+          description="Pick a topic and the tutor walks you through it step by step, with a short check after each part."
+        />
         <Card className="flex flex-col gap-md">
-          <p className="text-label-md text-text-muted">Subject</p>
+          <p className="text-label-md font-semibold uppercase tracking-wide text-text-muted">1 · Choose a subject</p>
           <ActionBar label="Subjects">
             {subjects.map((subject) => (
               <Button
@@ -283,80 +316,131 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
               </Button>
             ))}
           </ActionBar>
-          <p className="text-label-md text-text-muted">Topic</p>
-          {topics.length === 0 ? (
-            <EmptyState title="No study topics" message="This subject has no included topics yet." />
+          {lessonTopics.length === 0 ? (
+            <EmptyState
+              title="No study topics"
+              message="Front matter and indexes are hidden. Upload material with chapter headings to teach."
+            />
           ) : (
-            <div className="flex flex-col gap-sm">
-              <SearchInput
-                label="Search topics"
-                labelHidden
-                value={topicQuery}
-                onChange={(event) => setTopicQuery(event.target.value)}
-                placeholder="Filter by title"
-                data-testid="tutor-topic-search"
-              />
-              {filteredTopics.length === 0 ? (
-                <EmptyState title="No matches" message="Try a different search." />
-              ) : (
-                <div className="flex max-h-64 flex-wrap gap-sm overflow-y-auto rounded-control border border-border-subtle p-sm">
-                  {filteredTopics.map((topic) => (
-                    <Button
-                      key={topic.id}
-                      variant={topic.id === topicId ? "primary" : "secondary"}
-                      data-testid="tutor-topic"
-                      onClick={() => setTopicId(topic.id)}
-                    >
-                      {topic.title}
-                    </Button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <>
+              <p className="text-label-md font-semibold uppercase tracking-wide text-text-muted">2 · Choose a topic</p>
+              <TutorTopicPicker topics={topics} value={topicId} onChange={setTopicId} />
+            </>
           )}
           <ActionBar>
             <Button
-              disabled={!topicId}
+              disabled={!topicId || busy}
               data-testid="tutor-start"
               onClick={() =>
                 run(() => startTutorSession({ subject_id: subjectId, topic_id: topicId }))
               }
             >
-              Start topic
+              <Icon name="play_arrow" size="sm" />
+              {busy ? "Preparing lesson…" : "Start lesson"}
             </Button>
             <Button
               variant="secondary"
-              disabled={!subjectId}
+              disabled={!subjectId || lessonTopics.length === 0 || busy}
               data-testid="tutor-weak"
+              title="Let the tutor pick the topic you struggle with most"
               onClick={() => run(() => startTutorSession({ subject_id: subjectId }))}
             >
-              Weak topic
+              <Icon name="target" size="sm" />
+              Work on my weakest topic
             </Button>
           </ActionBar>
         </Card>
+        {challengeTopics.length > 0 ? (
+          <Card className="flex flex-col gap-md" data-testid="tutor-challenges">
+            <div className="flex flex-col gap-xs">
+              <h2 className="font-heading text-headline-sm text-foreground">Practice exercises found</h2>
+              <p className="text-body-md text-text-muted">
+                These sections contain exercises. Practise them as a quiz — questions are generated from those
+                pages rather than taught as a lesson.
+              </p>
+            </div>
+            <ul className="flex max-h-56 flex-col gap-xs overflow-y-auto">
+              {challengeTopics.map((topic) => (
+                <li
+                  key={topic.id}
+                  className="flex min-h-11 flex-wrap items-center justify-between gap-sm rounded-md border border-border-subtle px-sm py-xs"
+                >
+                  <span className="min-w-0 flex-1 truncate text-body-md text-foreground">
+                    {topic.title}
+                  </span>
+                  <div className="flex shrink-0 flex-wrap gap-xs">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      data-testid="tutor-challenge-preview"
+                      onClick={() => setPreviewChallenge(topic)}
+                    >
+                      Preview page
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      data-testid="tutor-challenge-quiz"
+                      onClick={() =>
+                        router.push(
+                          `${basePath}/quizzes/?subject_id=${encodeURIComponent(subjectId)}&topic_id=${encodeURIComponent(topic.id)}`,
+                        )
+                      }
+                    >
+                      Practice
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <Button
+              type="button"
+              variant="primary"
+              data-testid="tutor-challenges-all"
+              onClick={() => {
+                const ids = challengeTopics.map((topic) => topic.id).join(",");
+                router.push(
+                  `${basePath}/quizzes/?subject_id=${encodeURIComponent(subjectId)}&topic_ids=${encodeURIComponent(ids)}`,
+                );
+              }}
+            >
+              Practice all challenges
+            </Button>
+            <ChallengePagePreview
+              topic={previewChallenge}
+              open={Boolean(previewChallenge)}
+              onClose={() => setPreviewChallenge(null)}
+            />
+          </Card>
+        ) : null}
         <Card className="flex flex-col gap-sm">
           <h2 className="font-heading text-headline-sm text-foreground">Continue where you left off</h2>
           {openSessions.length === 0 ? (
             <p className="text-body-sm text-text-muted">No open tutor sessions for this subject.</p>
           ) : (
             <ul className="flex flex-col gap-sm">
-              {openSessions.map((row) => (
-                <li key={row.id}>
-                  <Button
-                    variant="secondary"
-                    className="h-auto w-full justify-start whitespace-normal py-sm text-left"
-                    data-testid="tutor-resume"
-                    onClick={() => openSession(row.id)}
-                  >
-                    <span className="flex min-w-0 flex-col gap-xs">
-                      <span className="font-medium text-foreground">{row.topic_title}</span>
-                      <span className="text-body-sm text-text-muted">
-                        Step {row.outline_step} of {row.outline_total} · {formatRelativeActivity(row.last_activity_at)}
+              {openSessions.map((row) => {
+                const title = resumeTopicTitle(row, topicById);
+                return (
+                  <li key={row.id}>
+                    <Button
+                      variant="secondary"
+                      className="h-auto w-full justify-start whitespace-normal py-sm text-left"
+                      data-testid="tutor-resume"
+                      onClick={() => openSession(row.id)}
+                    >
+                      <span className="flex min-w-0 flex-col gap-xs">
+                        <span className="font-medium text-foreground">{title}</span>
+                        <span className="text-body-sm text-text-muted">
+                          {resumeStepLabel(row)} · {formatRelativeActivity(row.last_activity_at)}
+                        </span>
                       </span>
-                    </span>
-                  </Button>
-                </li>
-              ))}
+                    </Button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Card>
@@ -384,7 +468,7 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
     >
       <PageHeader
         title={session.topic_title || "Tutor"}
-        eyebrow="Study"
+        eyebrow="Learn"
         description={
           blocked
             ? "Credit cap reached for this session."
@@ -426,6 +510,7 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
                 </p>
               ) : null}
               <ContentChunk
+                key={`${session.current_chunk.id}-${session.step}`}
                 markdown={session.current_chunk.text}
                 data-testid="tutor-chunk"
                 header={
@@ -513,13 +598,28 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
                   Skip topic
                 </Button>
               </ActionBar>
+              {busy ? (
+                <p
+                  role="status"
+                  className="inline-flex items-center gap-xs text-body-md font-medium text-primary"
+                  data-testid="tutor-busy"
+                >
+                  <Icon name="progress_activity" size="sm" className="motion-safe:animate-spin" />
+                  Preparing the next step…
+                </p>
+              ) : (
+                <p className="text-body-md text-text-muted">
+                  Choose <strong className="font-semibold text-foreground">Got it</strong> when this makes sense. Not
+                  clear yet? Go deeper, or ask for a different explanation.
+                </p>
+              )}
               {depthCapped ? (
                 <p className="text-body-sm text-text-muted" data-testid="tutor-deeper-cap">
-                  Depth cap reached. Go deeper stays off until the next chunk.
+                  You&apos;ve gone as deep as this step allows. More depth unlocks on the next step.
                 </p>
               ) : null}
               {session.suggest_move_on ? (
-                <p className="text-body-sm text-text-muted">This chunk has been retaught enough. Move on when you are ready.</p>
+                <p className="text-body-sm text-text-muted">This step has been explained enough times. Move on when you&apos;re ready.</p>
               ) : null}
             </div>
           ) : null}
@@ -565,7 +665,7 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
                   </Button>
                   {question ? (
                     <Button variant="quiet" data-testid="tutor-skip-check" onClick={() => setConfirm("skip_check")}>
-                      Skip check
+                      Skip this check
                     </Button>
                   ) : null}
                 </ActionBar>
@@ -577,7 +677,7 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
             <div data-testid="tutor-feedback">
               <FeedbackPanel
                 score={session.feedback.score}
-                verdict={session.feedback.score >= 0.7 ? "Recorded" : "Recorded"}
+                verdict={session.feedback.score >= 0.7 ? "correct" : session.feedback.score >= 0.4 ? "partial" : "incorrect"}
                 citations={{ type: session.feedback.provenance ?? undefined }}
               />
               <ProvenanceBadge provenance={asProvenance(session.feedback.provenance)} />
@@ -618,28 +718,43 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
             </div>
           ) : null}
 
-          <Card className="flex flex-col gap-sm">
-            <h2 className="font-heading text-headline-sm text-foreground">Ask</h2>
+          <Card className="flex flex-col gap-md">
+            <div>
+              <h2 className="font-heading text-headline-sm text-foreground">Ask the tutor</h2>
+              <p className="text-body-md text-text-muted">
+                Stuck on something in this step? Ask in your own words. Press Enter to send, Shift+Enter for a new line.
+              </p>
+            </div>
             <MessageList
               messages={messages}
               data-testid="tutor-messages"
+              emptyHint="No questions yet. Try “Can you give me an example?”"
               onRetry={() => {
                 if (failedChat) void sendChat(failedChat);
               }}
             />
             <Textarea
-              label="Message"
+              label="Your question"
               value={chatText}
               disabled={chatBusy || blocked || ended}
               data-testid="tutor-chat"
+              placeholder="Ask a question about this step…"
               onChange={(event) => setChatText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  if (chatText.trim()) void sendChat(chatText);
+                }
+              }}
             />
             <Button
+              className="self-end"
               data-testid="tutor-chat-send"
               disabled={chatBusy || blocked || ended || chatText.trim().length === 0}
               onClick={() => void sendChat(chatText)}
             >
-              Send
+              <Icon name="send" size="sm" />
+              {chatBusy ? "Thinking…" : "Send"}
             </Button>
           </Card>
         </div>

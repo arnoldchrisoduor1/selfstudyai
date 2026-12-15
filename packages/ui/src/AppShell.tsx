@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 
 import { Icon } from "./Icon";
 import { Sidebar, type SidebarItem } from "./Sidebar";
-import { cn } from "./cn";
+import { motionBase } from "./motion";
 
 const STORAGE_KEY = "self-study-sidebar-collapsed";
 const SIDEBAR_ID = "app-sidebar";
@@ -12,9 +13,11 @@ export interface AppShellProps {
   items: SidebarItem[];
   children: ReactNode;
   header?: ReactNode;
+  /** Optional client-side navigation handler for sidebar links. */
+  onNavigate?: (href: string) => void;
 }
 
-export function AppShell({ title, items, children, header }: AppShellProps) {
+export function AppShell({ title, items, children, header, onNavigate }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -67,18 +70,23 @@ export function AppShell({ title, items, children, header }: AppShellProps) {
   }, [mobileOpen]);
 
   return (
+    <MotionConfig reducedMotion="user">
     <div data-testid="app-shell" className="relative flex h-dvh overflow-hidden bg-background text-foreground">
-      <button
-        type="button"
-        aria-label="Close navigation"
-        aria-hidden={!mobileOpen}
-        tabIndex={mobileOpen ? 0 : -1}
-        className={cn(
-          "fixed inset-0 z-dropdown cursor-pointer bg-foreground/40 transition-opacity duration-fast md:hidden motion-reduce:transition-none",
-          mobileOpen ? "opacity-100" : "pointer-events-none opacity-0",
-        )}
-        onClick={closeMobile}
-      />
+      <AnimatePresence>
+        {mobileOpen ? (
+          <motion.button
+            key="scrim"
+            type="button"
+            aria-label="Close navigation"
+            className="fixed inset-0 z-dropdown cursor-pointer bg-foreground/40 backdrop-blur-sm md:hidden"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={motionBase}
+            onClick={closeMobile}
+          />
+        ) : null}
+      </AnimatePresence>
 
       <Sidebar
         id={SIDEBAR_ID}
@@ -88,6 +96,7 @@ export function AppShell({ title, items, children, header }: AppShellProps) {
         onToggleCollapse={toggleCollapsed}
         mobileOpen={mobileOpen}
         onMobileClose={closeMobile}
+        onNavigate={onNavigate}
       />
 
       <div className="relative z-0 flex min-h-0 min-w-0 flex-1 flex-col">
@@ -100,7 +109,7 @@ export function AppShell({ title, items, children, header }: AppShellProps) {
             aria-expanded={mobileOpen}
             aria-controls={SIDEBAR_ID}
             data-testid="sidebar-mobile-open"
-            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-md text-foreground hover:bg-muted md:hidden"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-md border border-border bg-surface-dim text-foreground hover:text-primary focus-visible:outline-none focus-visible:shadow-focus md:hidden"
             onClick={() => setMobileOpen(true)}
           >
             <Icon name="menu" />
@@ -113,5 +122,6 @@ export function AppShell({ title, items, children, header }: AppShellProps) {
         </main>
       </div>
     </div>
+    </MotionConfig>
   );
 }

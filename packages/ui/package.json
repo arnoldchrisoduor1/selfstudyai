@@ -30,6 +30,7 @@
     "./Input": "./src/Input.tsx",
     "./IntegrityBanner": "./src/IntegrityBanner.tsx",
     "./Loader": "./src/Loader.tsx",
+    "./LoadingSkeletons": "./src/LoadingSkeletons.tsx",
     "./MessageList": "./src/MessageList.tsx",
     "./Modal": "./src/Modal.tsx",
     "./OptionList": "./src/OptionList.tsx",
@@ -54,6 +55,8 @@
     "./SegmentedControl": "./src/SegmentedControl.tsx",
     "./Select": "./src/Select.tsx",
     "./Sidebar": "./src/Sidebar.tsx",
+    "./motion": "./src/motion.ts",
+    "./useMediaQuery": "./src/useMediaQuery.ts",
     "./StatusChip": "./src/StatusChip.tsx",
     "./SyncStatusChip": "./src/SyncStatusChip.tsx",
     "./Tabs": "./src/Tabs.tsx",
@@ -77,6 +80,7 @@
   },
   "dependencies": {
     "clsx": "^2.1.1",
+    "framer-motion": "^11.18.2",
     "katex": "^0.16.22",
     "tailwind-merge": "^2.5.4"
   },

@@ -7,6 +7,7 @@ import { Card } from "@self-study/ui/Card";
 import { EmptyState } from "@self-study/ui/EmptyState";
 import { ErrorState } from "@self-study/ui/ErrorState";
 import { Icon } from "@self-study/ui/Icon";
+import { CardListSkeleton } from "@self-study/ui/LoadingSkeletons";
 import { Loader } from "@self-study/ui/Loader";
 import { SegmentedControl } from "@self-study/ui/SegmentedControl";
 import { Select } from "@self-study/ui/Select";
@@ -308,7 +309,7 @@ export function StudyHomeSection() {
     await router.push(`${basePath}/study/session/?id=${id}`);
   }
 
-  if (status === "loading") return <Loader label="Loading reviews" />;
+  if (status === "loading") return <CardListSkeleton label="Loading your reviews" />;
   if (status === "error") {
     return <ErrorState title="Reviews unavailable" message="The API did not respond." />;
   }
@@ -337,17 +338,17 @@ export function StudyHomeSection() {
             <span className="font-medium text-primary">Reviews</span>
           </div>
           <div className="flex flex-wrap items-center gap-sm">
-            <h1 className="font-heading text-headline-lg text-foreground">Spaced Repetition &amp; Reviews</h1>
-            <Badge label="FSRS" tone="stable" />
+            <h1 className="font-heading text-headline-lg text-foreground">Reviews</h1>
+            <Badge label="Spaced repetition" tone="stable" />
           </div>
           <p className="max-w-reading text-body-md text-text-muted">
-            Reviews scheduled for long-term retention across your active subjects.
+            Short reviews timed to help you remember what you&apos;ve learned for the long term.
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-sm">
           <Button variant="secondary" onClick={() => router.push(`${basePath}/settings/`)}>
             <Icon name="tune" size="sm" />
-            Configure FSRS weights
+            Review settings
           </Button>
           <Button
             variant="secondary"
@@ -368,11 +369,14 @@ export function StudyHomeSection() {
         <div className="pointer-events-none absolute -right-16 -top-16 h-40 w-40 rounded-full bg-primary/20 blur-3xl" />
         <div className="relative flex flex-col justify-between gap-lg lg:flex-row lg:items-center">
           <div className="flex max-w-reading flex-col gap-sm">
-            <Badge label="Daily Session Ready" tone="review" />
+            <Badge label={cards.length > 0 ? "Ready for today" : "All caught up"} tone={cards.length > 0 ? "review" : "strong"} />
             <div>
-              <h2 className="font-heading text-headline-md text-foreground">Consolidate Today&apos;s Memory Traces</h2>
+              <h2 className="font-heading text-headline-md text-foreground">
+                {cards.length > 0 ? "Today's review" : "Nothing due today"}
+              </h2>
               <p className="mt-xs text-body-md text-text-muted">
-                {cards.length} cards due across {activeDecks || subjects.length} subjects
+                {cards.length} card{cards.length === 1 ? "" : "s"} due across {activeDecks || subjects.length} subject
+                {(activeDecks || subjects.length) === 1 ? "" : "s"}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-sm">
@@ -410,12 +414,12 @@ export function StudyHomeSection() {
               </div>
               <SegmentedControl
                 className={controlClass}
-                label="Grounding"
+                label="Questions from"
                 data-testid="study-grounding"
                 value={grounding}
                 onChange={setGrounding}
                 options={[
-                  { value: "notes", label: "Notes" },
+                  { value: "notes", label: "My materials" },
                   { value: "online", label: "Online" },
                 ]}
               />
@@ -434,7 +438,7 @@ export function StudyHomeSection() {
               <div className="w-16 shrink-0">
                 <div className={fieldClass}>
                   <Select
-                    label="Burst size"
+                    label="Set size"
                     data-testid="study-burst-size"
                     value={burstSize}
                     onChange={(event) => setBurstSize(event.target.value)}
@@ -485,7 +489,7 @@ export function StudyHomeSection() {
                   className={burstSize === "4" ? "bg-surface text-primary shadow-sm" : ""}
                   onClick={() => setBurstSize("4")}
                 >
-                  Burst of 4
+                  Quick set of 4
                 </Button>
                 <Button
                   variant="quiet"
@@ -521,7 +525,8 @@ export function StudyHomeSection() {
               data-testid="study-resume"
               onClick={() => resume(session.id)}
             >
-              Resume {session.grounding_mode} · burst {session.burst_size}
+              <Icon name="play_arrow" size="sm" />
+              Continue · {session.burst_size} questions · {session.grounding_mode === "online" ? "online" : "my materials"}
             </Button>
           ))}
         </div>

@@ -105,6 +105,7 @@ Suggested order from the brief: placeholders/seed → content quality → source
 
 - **Backend (`tutor_flow.rs`):** Removed `template_deeper` / `template_reteach` / `template_chat_reply_text`; `ai_unavailable_source_text` for deeper, reteach, Ask. `sync_model_mode` on act, answer, chat, effects. `make_check_question` → `questions::generate_burst` (size 1) or `make_recall_check`; skip `record_learning_outcome` for `tutor-check-recall`. `view`: `topic_title`, `outline[].title`, `model_mode`, `ai_available`. `list_sessions`: `topic_title`, `outline_step`, `outline_total`.
 - **UI:** `TutorSessionSection` search/filter, scrollable topic list, resume cards, `ProgressRail` + header use API titles, AI-unavailable banner. `api-client` types updated.
+- **Tutor topic picker:** `TutorTopicPicker` tree dropdown; front/back/solutions/exercises out of lesson list; **Challenges found** → Practice quiz with `topic_id` / `topic_ids`.
 - **Tests:** Mock inference for gate/points flows; `tutor_go_deeper_uses_source_not_canned_template` regression.
 
 ---

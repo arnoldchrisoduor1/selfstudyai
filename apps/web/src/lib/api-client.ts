@@ -1193,11 +1193,12 @@ export interface TutorSessionSummary {
   id: string;
   subject_id: string;
   topic_id: string;
-  topic_title: string;
+  /** Present on current API; older binaries may omit it. */
+  topic_title?: string;
   run_id: string;
   step: number;
-  outline_step: number;
-  outline_total: number;
+  outline_step?: number;
+  outline_total?: number;
   ended_at: string | null;
   credit_blocked: boolean;
   last_activity_at: string;

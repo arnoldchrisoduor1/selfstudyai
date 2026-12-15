@@ -5,7 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::Response;
 use ingest::render_page_png;
-use storage::{source_page_key, source_upload_key, BlobStore, SourceRepository};
+use storage::{source_page_key, source_upload_key, SourceRepository};
 
 use crate::error::ApiError;
 use crate::state::AppState;

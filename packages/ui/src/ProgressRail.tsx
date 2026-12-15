@@ -1,5 +1,9 @@
-import { cn } from "./cn";
+import { motion } from "framer-motion";
+
+import { Icon } from "./Icon";
 import { ProgressBar } from "./ProgressBar";
+import { cn } from "./cn";
+import { motionSpring } from "./motion";
 
 export interface ProgressRailStep {
   id: string;
@@ -20,31 +24,51 @@ export function ProgressRail({ steps, currentIndex, className, ...props }: Progr
   const percent = steps.length === 0 ? 0 : (position / total) * 100;
 
   return (
-    <nav aria-label="Outline" data-testid={props["data-testid"] ?? "progress-rail"} className={cn("min-w-0", className)}>
+    <nav aria-label="Lesson steps" data-testid={props["data-testid"] ?? "progress-rail"} className={cn("min-w-0", className)}>
       <div className="md:hidden">
-        <ProgressBar value={percent} label={`${position} of ${steps.length}`} />
+        <ProgressBar value={percent} label={`Step ${position} of ${steps.length}`} />
       </div>
-      <ol className="hidden flex-col gap-sm md:flex">
+      <p className="mb-sm hidden text-label-md font-semibold uppercase tracking-wide text-text-muted md:block">
+        Lesson steps · {position}/{steps.length}
+      </p>
+      <ol className="hidden flex-col md:flex">
         {steps.map((step, index) => {
           const state = index < current ? "done" : index === current ? "current" : "upcoming";
+          const last = index === steps.length - 1;
           return (
-            <li key={step.id} className="flex min-h-11 items-center gap-sm">
-              <span
+            <li key={step.id} className="relative flex min-h-11 items-start gap-sm pb-xs" aria-current={state === "current" ? "step" : undefined}>
+              {!last ? (
+                <span aria-hidden="true" className="absolute bottom-0 left-[0.6875rem] top-6 w-0.5 bg-border">
+                  <motion.span
+                    className="block w-full bg-status-strong"
+                    initial={false}
+                    animate={{ height: state === "done" ? "100%" : "0%" }}
+                    transition={motionSpring}
+                  />
+                </span>
+              ) : null}
+              <motion.span
                 aria-hidden="true"
+                initial={false}
+                animate={{ scale: state === "current" ? 1.1 : 1 }}
+                transition={motionSpring}
                 className={cn(
-                  "h-sm w-sm shrink-0 rounded-full border",
-                  state === "current" && "border-primary bg-primary",
+                  "relative z-10 mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 text-primary-foreground",
+                  state === "current" && "border-primary bg-primary shadow-glow",
                   state === "done" && "border-status-strong bg-status-strong",
                   state === "upcoming" && "border-border bg-surface",
                 )}
-              />
+              >
+                {state === "done" ? <Icon name="check" size="sm" className="!text-[0.875rem]" /> : null}
+                {state === "current" ? <span className="h-2 w-2 rounded-full bg-primary-foreground" /> : null}
+              </motion.span>
               <span
                 className={cn(
-                  "truncate text-body-sm",
+                  "min-w-0 pt-0.5 text-body-md leading-snug transition-colors duration-fast",
                   state === "current" ? "font-semibold text-foreground" : "text-text-muted",
                 )}
               >
-                <span className="sr-only">{state === "current" ? "Current step. " : ""}</span>
+                <span className="sr-only">{state === "current" ? "Current step. " : state === "done" ? "Completed. " : ""}</span>
                 {step.label}
               </span>
             </li>

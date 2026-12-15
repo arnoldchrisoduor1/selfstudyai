@@ -709,7 +709,7 @@ async fn make_ai_check(
     let (provider, provider_label, _, reservation) =
         phase4::resolve_mode_provider(state, None).await?;
     let resolved = get_resolved_settings(state, Some(&row.subject_id)).await?;
-    let level = check_cognitive_level(machine, application, &resolved);
+    let _level = check_cognitive_level(machine, application, &resolved);
     let request = questions::GenerateRequest {
         subject_id: row.subject_id.clone(),
         grounding: GroundingMode::Notes,
@@ -1332,7 +1332,10 @@ async fn weak_or_first_topic(
     let sources = state.store.list_sources(Some(subject_id)).await?;
     for source in sources {
         let topics = state.store.list_topics(&source.id, true).await?;
-        if let Some(topic) = topics.into_iter().next() {
+        if let Some(topic) = topics.into_iter().find(|topic| {
+            let role = topic.role.as_str();
+            role != "exercises" && role != "solutions" && role != "front" && role != "back"
+        }) {
             return Ok(topic.id);
         }
     }

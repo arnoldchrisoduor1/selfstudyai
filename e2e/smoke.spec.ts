@@ -31,6 +31,36 @@ test("app shell loads", async ({ page }) => {
   await expectNoSeriousAxe(page);
 });
 
+test("sidebar toggle stays at the top and preserves its state", async ({ page }) => {
+  await page.goto("/subjects/");
+  const sidebar = page.getByTestId("sidebar");
+  const toggle = page.getByTestId("sidebar-toggle");
+  await expect(toggle).toHaveAccessibleName("Collapse sidebar");
+  const sidebarBox = await sidebar.boundingBox();
+  const toggleBox = await toggle.boundingBox();
+  expect(sidebarBox).not.toBeNull();
+  expect(toggleBox).not.toBeNull();
+  expect(toggleBox!.y - sidebarBox!.y).toBeLessThan(64);
+
+  await toggle.click();
+  await expect(sidebar).toHaveAttribute("data-collapsed", "true");
+  await expect(toggle).toHaveAccessibleName("Expand sidebar");
+  await page.reload();
+  await expect(sidebar).toHaveAttribute("data-collapsed", "true");
+  await toggle.click();
+  await expect(sidebar).toHaveAttribute("data-collapsed", "false");
+});
+
+test("mobile navigation opens and closes from the top", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/subjects/");
+  const sidebar = page.getByTestId("sidebar");
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await expect(sidebar).toHaveAttribute("data-mobile-open", "true");
+  await sidebar.getByRole("button", { name: "Close navigation" }).click();
+  await expect(sidebar).toHaveAttribute("data-mobile-open", "false");
+});
+
 test("create and edit a subject", async ({ page }) => {
   const name = `Algebra ${Date.now()}`;
   await page.goto("/subjects/new/");

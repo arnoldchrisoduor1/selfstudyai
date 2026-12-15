@@ -182,6 +182,9 @@ fn title_is_back(lower: &str) -> bool {
 
 fn title_is_exercises(lower: &str) -> bool {
     matches!(lower, "exercise" | "exercises" | "problems" | "questions")
+        || lower.ends_with(" exercises")
+        || lower.ends_with(" problems")
+        || lower.contains("end-of-chapter exercise")
 }
 
 fn title_is_solutions(lower: &str) -> bool {
@@ -204,6 +207,12 @@ pub fn page_text_signals_front(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chapter_exercises_suffix_is_exercises_role() {
+        assert_eq!(classify_title("Chapter 3 Exercises"), TopicRole::Exercises);
+        assert_eq!(classify_title("End-of-chapter exercises"), TopicRole::Exercises);
+    }
 
     #[test]
     fn preface_children_inherit_front() {

@@ -24,6 +24,8 @@ import { Tabs } from "@self-study/ui/Tabs";
 import { Textarea } from "@self-study/ui/Textarea";
 import { Toggle } from "@self-study/ui/Toggle";
 
+import { StudyContentGallery } from "@/components/StudyContentGallery";
+
 export function GallerySection() {
   const [name, setName] = useState("");
   const [notes, setNotes] = useState("");
@@ -74,6 +76,8 @@ export function GallerySection() {
         <ProgressBar label="Ingest" value={42} />
         <ProgressRing value={72} label="Mastery" />
       </Card>
+
+      <StudyContentGallery />
 
       <Tabs
         value={tab}

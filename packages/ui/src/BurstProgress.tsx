@@ -1,10 +1,13 @@
+import { motion } from "framer-motion";
+
 import { ProgressBar } from "./ProgressBar";
 import { cn } from "./cn";
+import { motionSpring } from "./motion";
 
 export interface BurstProgressProps {
   current: number;
   total: number;
-  /** When set, headline reflects quiz position instead of burst-only wording. */
+  /** When set, the headline shows the position in the whole quiz instead of the current question set. */
   overallCurrent?: number;
   overallTotal?: number;
   showStepDots?: boolean;
@@ -33,29 +36,24 @@ export function BurstProgress({
   return (
     <div data-testid={props["data-testid"]} className={cn("flex flex-col gap-sm", className)}>
       <div className="flex flex-wrap items-center justify-between gap-sm">
-        <p className="text-label-md font-semibold text-foreground">
+        <p className="text-body-md font-semibold text-foreground">
           {quizMode
             ? `Question ${Math.min(activeStep + 1, safeHeadlineTotal)} of ${safeHeadlineTotal}`
-            : `Burst progress ${current}/${total}`}
+            : `Question ${Math.min(current + 1, Math.max(total, 1))} of ${Math.max(total, 1)}`}
         </p>
-        {!quizMode ? (
-          <p className="text-label-sm text-text-muted">
-            {current}/{total} in this burst
-          </p>
-        ) : null}
       </div>
       {showStepDots && dotTotal > 1 ? (
         <div className="flex flex-wrap gap-xs" aria-hidden>
           {Array.from({ length: dotTotal }, (_, index) => (
-            <span
+            <motion.span
               key={index}
+              initial={false}
+              animate={{ scale: index === activeStep ? 1.35 : 1 }}
+              transition={motionSpring}
               className={cn(
                 "h-2 w-2 rounded-full transition-colors duration-slow",
-                index < activeStep
-                  ? "bg-primary"
-                  : index === activeStep
-                    ? "bg-primary ring-2 ring-primary-subtle"
-                    : "bg-muted",
+                index <= activeStep ? "bg-primary" : "bg-muted",
+                index === activeStep && "ring-2 ring-primary-border",
               )}
             />
           ))}
