@@ -30,6 +30,7 @@ const INTERRUPT_NOTE: &str = "stream interrupted";
 const AI_UNAVAILABLE_NOTE: &str =
     "AI explanations unavailable — add a provider in Settings";
 const TUTOR_RECALL_PROMPT_VERSION: &str = "tutor-check-recall";
+const TUTOR_CLOZE_PROMPT_VERSION: &str = "tutor-check-cloze";
 
 #[derive(Debug, Deserialize)]
 pub struct StartTutorBody {
@@ -77,11 +78,9 @@ pub async fn start(
         None => weak_or_first_topic(state, &subject.id, &user).await?,
     };
     ensure_topic_subject(state, &subject.id, &topic_id).await?;
-    let resolved = get_resolved_settings(state, Some(&subject.id)).await?;
-    let settings = resolved.settings.tutor.clone();
     let mode = model_mode(state).await;
     let passages = passages_for_topic(state, &subject.id, &topic_id).await?;
-    let outline_bits = build_outline(&passages, settings.chunk_words);
+    let outline_bits = build_outline(&passages);
     let run_id = new_id();
     let outline: Vec<tutor::OutlineChunk> = outline_bits
         .iter()
@@ -121,6 +120,8 @@ pub async fn start(
             )
             .await?;
     }
+    crate::tutor_lessons::prepare_current_lesson(state, &row, &mut session_state, &user).await?;
+    save_machine(state, &row, &session_state).await?;
     persist_run(state, &row, &session_state, &user).await?;
     view(state, &reload(state, &row.id, &user).await?, false).await
 }
@@ -230,6 +231,7 @@ pub async fn act(
     .map_err(|_| ApiError::Conflict)?;
     machine = next;
     apply_effects(state, &row, &mut machine, &effects, &user, &resolved.settings.tutor).await?;
+    crate::tutor_lessons::prepare_current_lesson(state, &row, &mut machine, &user).await?;
     save_machine(state, &row, &machine).await?;
     persist_run(state, &row, &machine, &user).await?;
     view(state, &reload(state, &row.id, &user).await?, false).await
@@ -328,6 +330,19 @@ pub async fn answer(
             )
             .await?;
         if !skip_fsrs {
+            let section_text = chunk_text_for(state, &row.id, &covers).await?.unwrap_or_default();
+            crate::experience::record_event(
+                state,
+                &user,
+                &row.subject_id,
+                Some(&row.topic_id),
+                &step_title_from_text(&section_text, 0),
+                Some(&question.stem),
+                "tutor",
+                score,
+                None,
+            )
+            .await;
             record_learning_outcome(
                 state,
                 &attempt,
@@ -351,6 +366,7 @@ pub async fn answer(
         &resolved.settings.tutor,
     )
     .await?;
+    crate::tutor_lessons::prepare_current_lesson(state, &row, &mut next, &user).await?;
     save_machine(state, &row, &next).await?;
     persist_run(state, &row, &next, &user).await?;
     let mut payload = view(state, &reload(state, &row.id, &user).await?, false).await?;
@@ -361,6 +377,10 @@ pub async fn answer(
                 "score": score,
                 "question_id": question.id,
                 "provenance": question.citations.get("type").cloned().unwrap_or(Value::Null),
+                "correct": score >= 0.5,
+                "correct_option": question.correct_option,
+                "explanation": question.explanation,
+                "model_answer": question.model_answer,
             }),
         );
     }
@@ -385,7 +405,7 @@ pub async fn restart(
     }
     let resolved = get_resolved_settings(state, Some(&row.subject_id)).await?;
     let passages = passages_for_topic(state, &row.subject_id, &row.topic_id).await?;
-    let outline_bits = build_outline(&passages, resolved.settings.tutor.chunk_words);
+    let outline_bits = build_outline(&passages);
     let outline: Vec<tutor::OutlineChunk> = outline_bits
         .iter()
         .map(|bit| tutor::OutlineChunk {
@@ -423,6 +443,7 @@ pub async fn restart(
     let mut saved = row.clone();
     saved.run_id = next.run.run_id.clone();
     saved.topic_id = row.topic_id.clone();
+    crate::tutor_lessons::prepare_current_lesson(state, &saved, &mut next, &user).await?;
     save_machine(state, &saved, &next).await?;
     persist_run(state, &saved, &next, &user).await?;
     view(state, &reload(state, &row.id, &user).await?, false).await
@@ -598,6 +619,11 @@ async fn make_check_question(
     let mode = model_mode(state).await;
     charge(state, row, &mode, user).await?;
     if mode == "template" {
+        if let Some(question) =
+            make_cloze_check(state, row, machine, covers_chunk_id, provenance, application).await?
+        {
+            return Ok(question);
+        }
         return make_recall_check(
             state,
             row,
@@ -622,6 +648,11 @@ async fn make_check_question(
     {
         return Ok(question);
     }
+    if let Some(question) =
+        make_cloze_check(state, row, machine, covers_chunk_id, provenance, application).await?
+    {
+        return Ok(question);
+    }
     make_recall_check(
         state,
         row,
@@ -631,6 +662,110 @@ async fn make_check_question(
         machine,
     )
     .await
+}
+
+fn hash_key(text: &str) -> u64 {
+    text.bytes()
+        .fold(0xcbf29ce484222325u64, |acc, b| (acc ^ u64::from(b)).wrapping_mul(0x100000001b3))
+}
+
+/// Fill-in-the-blank MCQ built from one sentence of the section. Distractors come from the same section.
+fn cloze_parts(text: &str, pick: usize) -> Option<(String, String, Vec<String>)> {
+    const STOP: [&str; 8] = ["because", "between", "through", "another", "however", "without", "against", "during"];
+    let sents = crate::tutor_lessons::sentences(text);
+    if sents.is_empty() {
+        return None;
+    }
+    let word = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    let mut pool: Vec<String> = Vec::new();
+    for w in text.split_whitespace() {
+        let w = word(w);
+        if w.chars().count() >= 6
+            && w.chars().all(|c| c.is_alphabetic())
+            && !STOP.contains(&w.as_str())
+            && !pool.contains(&w)
+        {
+            pool.push(w);
+        }
+    }
+    for offset in 0..sents.len() {
+        let sentence = &sents[(pick + offset) % sents.len()];
+        let words: Vec<String> = sentence.split_whitespace().map(word).collect();
+        let Some(answer) = pool
+            .iter()
+            .filter(|w| words.iter().filter(|x| x == w).count() == 1)
+            .max_by_key(|w| w.chars().count())
+            .cloned()
+        else {
+            continue;
+        };
+        let mut distractors: Vec<String> = pool
+            .iter()
+            .filter(|w| **w != answer && !words.contains(w))
+            .filter(|w| w.chars().take(4).collect::<String>() != answer.chars().take(4).collect::<String>())
+            .cloned()
+            .collect();
+        if distractors.len() < 3 {
+            continue;
+        }
+        distractors.sort_by_key(|w| hash_key(&format!("{answer}|{w}")));
+        distractors.truncate(3);
+        let blanked = sentence
+            .split_whitespace()
+            .map(|w| if word(w) == answer { "_____".to_owned() } else { w.to_owned() })
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Some((blanked, answer, distractors));
+    }
+    None
+}
+
+async fn make_cloze_check(
+    state: &AppState,
+    row: &TutorSessionRow,
+    machine: &TutorSessionState,
+    covers_chunk_id: &str,
+    provenance: TutorProvenance,
+    application: bool,
+) -> Result<Option<Question>, ApiError> {
+    let passage = chunk_text_for(state, &row.id, covers_chunk_id).await?.unwrap_or_default();
+    let pick = machine.run.checks_served as usize + usize::from(application);
+    let Some((blanked, answer, distractors)) = cloze_parts(&passage, pick) else {
+        return Ok(None);
+    };
+    let mut options: Vec<String> = distractors;
+    options.push(answer.clone());
+    options.sort_by_key(|o| hash_key(&format!("{blanked}|{o}")));
+    let resolved = get_resolved_settings(state, Some(&row.subject_id)).await?;
+    let level = check_cognitive_level(machine, application, &resolved);
+    let original = blanked.replace("_____", &answer);
+    let created = state
+        .store
+        .create_question(
+            NewQuestion {
+                subject_id: row.subject_id.clone(),
+                source_id: None,
+                topic_id: Some(row.topic_id.clone()),
+                kind: QuestionKind::Mcq.as_str().to_owned(),
+                cognitive_level: level.to_owned(),
+                stem: format!("Fill in the blank from what you just read:\n\n{blanked}"),
+                options: Some(json!(options)),
+                correct_option: Some(answer),
+                model_answer: None,
+                explanation: Some(format!("From the lesson: \"{original}\"")),
+                grounding: "notes".into(),
+                citations: citation_value(provenance, covers_chunk_id),
+                is_gold: false,
+                gold_status: "none".into(),
+                status: "active".into(),
+                generated_by: Some("tutor-cloze".into()),
+                prompt_version: Some(TUTOR_CLOZE_PROMPT_VERSION.into()),
+            }
+            .normalized()
+            .map_err(ApiError::Invalid)?,
+        )
+        .await?;
+    Ok(Some(created))
 }
 
 async fn make_recall_check(
@@ -729,6 +864,9 @@ async fn make_ai_check(
         propose_gold_for_core: false,
         include_mcq: true,
         include_written: true,
+        seen_hashes: Vec::new(),
+        focus_concepts: Vec::new(),
+        variation_hint: None,
     };
     let generated = questions::generate_burst(provider, None, request)
         .await
@@ -928,7 +1066,7 @@ struct OutlineBit {
     citation: Value,
 }
 
-fn build_outline(passages: &[(String, String)], chunk_words: u32) -> Vec<OutlineBit> {
+fn build_outline(passages: &[(String, String)]) -> Vec<OutlineBit> {
     if passages.is_empty() {
         let id = new_id();
         return vec![OutlineBit {
@@ -939,24 +1077,30 @@ fn build_outline(passages: &[(String, String)], chunk_words: u32) -> Vec<Outline
             citation: json!({"type":"supplemented","chunk_ids":[],"provenance":"supplemented"}),
         }];
     }
-    passages
-        .iter()
+    crate::tutor_lessons::group_sections(passages)
+        .into_iter()
         .enumerate()
-        .map(|(index, (chunk_id, text))| {
-            let id = new_id();
-            OutlineBit {
-                id,
-                index,
-                provenance: TutorProvenance::FromSource,
-                text: first_words(text, chunk_words),
-                citation: json!({
-                    "type":"notes",
-                    "chunk_ids":[chunk_id],
-                    "provenance":"from_source"
-                }),
-            }
+        .map(|(index, section)| OutlineBit {
+            id: new_id(),
+            index,
+            provenance: TutorProvenance::FromSource,
+            text: section.text,
+            citation: json!({
+                "type":"notes",
+                "chunk_ids": section.chunk_ids,
+                "section_key": section.key,
+                "provenance":"from_source"
+            }),
         })
         .collect()
+}
+
+pub(crate) fn section_title(text: &str, index: usize) -> String {
+    step_title_from_text(text, index)
+}
+
+pub async fn effective_model_mode(state: &AppState) -> String {
+    model_mode(state).await
 }
 
 fn first_words(text: &str, n: u32) -> String {
@@ -1216,6 +1360,93 @@ async fn view(state: &AppState, row: &TutorSessionRow, replayed: bool) -> Result
         None
     };
     let resolved = get_resolved_settings(state, Some(&row.subject_id)).await?;
+    let total = machine.run.outline.len();
+    let finished = matches!(
+        machine.run.phase,
+        TutorPhase::TopicDone | TutorPhase::GatePassed | TutorPhase::GateFailed
+    ) || machine.ended_at.is_some();
+    let completed = if finished {
+        total
+    } else {
+        machine.run.current_outline_index.min(total)
+    };
+    let section_state = |index: usize| -> &'static str {
+        if index < completed {
+            "done"
+        } else if index == machine.run.current_outline_index && !finished {
+            "current"
+        } else {
+            "upcoming"
+        }
+    };
+    let sections: Vec<Value> = machine
+        .run
+        .outline
+        .iter()
+        .enumerate()
+        .map(|(index, chunk)| {
+            let text = text_by_outline.get(&chunk.id).map(String::as_str).unwrap_or("");
+            json!({
+                "index": index,
+                "title": step_title_from_text(text, index),
+                "state": section_state(index),
+            })
+        })
+        .collect();
+    let current_base = machine
+        .run
+        .current_chunk_id()
+        .and_then(|id| chunks.iter().find(|c| c.id == id))
+        .cloned();
+    let current_json = match current_base {
+        Some(base) => {
+            let title = step_title_from_text(&base.text, base.outline_index as usize);
+            let lesson = if flags::enabled(state, "tutor_lesson_plan").await {
+                serde_json::to_value(
+                    crate::tutor_lessons::lesson_for_view(
+                        state,
+                        &row.topic_id,
+                        &base.citation_json,
+                        &title,
+                        &base.text,
+                    )
+                    .await,
+                )
+                .ok()
+            } else {
+                None
+            };
+            let citations: Value = serde_json::from_str(&base.citation_json).unwrap_or(Value::Null);
+            let pages = pages_for_citation(state, &citations).await;
+            let extras: Vec<Value> = chunks
+                .iter()
+                .filter(|c| c.outline_index == base.outline_index && c.id != base.id)
+                .map(|c| json!({"id": c.id, "provenance": c.provenance, "text": c.text}))
+                .collect();
+            Some(json!({
+                "id": base.id,
+                "text": base.text,
+                "provenance": base.provenance,
+                "citations": citations,
+                "depth": machine.run.depth_reached,
+                "lesson": lesson,
+                "pages": pages,
+                "extras": extras,
+            }))
+        }
+        None => current.map(|c| {
+            json!({
+                "id": c.id,
+                "text": c.text,
+                "provenance": c.provenance,
+                "citations": serde_json::from_str::<Value>(&c.citation_json).unwrap_or(Value::Null),
+                "depth": machine.run.depth_reached,
+                "lesson": Value::Null,
+                "pages": [],
+                "extras": [],
+            })
+        }),
+    };
     Ok(json!({
         "session_id": row.id,
         "ended_at": row.ended_at,
@@ -1237,6 +1468,9 @@ async fn view(state: &AppState, row: &TutorSessionRow, replayed: bool) -> Result
         "checks_served": machine.run.checks_served,
         "replayed": replayed,
         "suggest_move_on": machine.last_effects.iter().any(|e| matches!(e, TutorEffect::SuggestMoveOn { .. })),
+        "sections": sections,
+        "progress": {"completed": completed, "total": total},
+        "lesson_complete": finished,
         "outline": machine.run.outline.iter().enumerate().map(|(index, chunk)| {
             let text = text_by_outline.get(&chunk.id).map(String::as_str).unwrap_or("");
             json!({
@@ -1244,15 +1478,10 @@ async fn view(state: &AppState, row: &TutorSessionRow, replayed: bool) -> Result
                 "index": index,
                 "title": step_title_from_text(text, index),
                 "provenance": chunk.provenance.as_str(),
+                "state": section_state(index),
             })
         }).collect::<Vec<_>>(),
-        "current_chunk": current.map(|c| json!({
-            "id": c.id,
-            "text": c.text,
-            "provenance": c.provenance,
-            "citations": serde_json::from_str::<Value>(&c.citation_json).unwrap_or(Value::Null),
-            "depth": machine.run.depth_reached,
-        })),
+        "current_chunk": current_json,
         "pending_check": pending,
         "application_question": application,
         "messages": messages.iter().map(|m| json!({
@@ -1265,6 +1494,44 @@ async fn view(state: &AppState, row: &TutorSessionRow, replayed: bool) -> Result
         })).collect::<Vec<_>>(),
         "gate": gate_payload(&machine),
     }))
+}
+
+async fn pages_for_citation(state: &AppState, citation: &Value) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let ids = citation
+        .get("chunk_ids")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for id in ids.iter().filter_map(|v| v.as_str()) {
+        let Ok(Some(chunk)) = state.store.get_chunk(id).await else {
+            continue;
+        };
+        let Some(page_ref) = chunk.page_ref.as_deref() else {
+            continue;
+        };
+        let numbers: Vec<u32> = page_ref
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        let (Some(first), Some(last)) = (numbers.first().copied(), numbers.last().copied()) else {
+            continue;
+        };
+        for page in first..=last.max(first).min(first + 5) {
+            let exists = out.iter().any(|p| {
+                p["source_id"] == chunk.source_id.as_str() && p["page"] == page
+            });
+            if !exists {
+                out.push(json!({
+                    "source_id": chunk.source_id,
+                    "page": page,
+                    "label": format!("Page {page}"),
+                }));
+            }
+        }
+    }
+    out
 }
 
 fn gate_payload(machine: &TutorSessionState) -> Value {

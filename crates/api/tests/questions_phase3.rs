@@ -451,6 +451,9 @@ async fn generate_burst_unit_with_mock_records_partial_ok() {
             propose_gold_for_core: false,
             include_mcq: true,
             include_written: true,
+            seen_hashes: Vec::new(),
+            focus_concepts: Vec::new(),
+            variation_hint: None,
         },
     )
     .await

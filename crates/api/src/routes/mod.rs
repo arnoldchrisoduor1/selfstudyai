@@ -219,4 +219,29 @@ pub fn routes() -> Router<AppState> {
             "/tutor/sessions/{id}/simulate-block",
             post(tutor::simulate_block),
         )
+        .route("/tutor/sessions/{id}/journal", post(crate::experience::create_journal))
+        .route("/journal", get(crate::experience::list_journal))
+        .route(
+            "/learner-goals",
+            get(crate::experience::list_goals).post(crate::experience::create_goal),
+        )
+        .route(
+            "/learner-goals/{id}",
+            axum::routing::patch(crate::experience::patch_goal).delete(crate::experience::delete_goal),
+        )
+        .route("/learning/concepts", get(crate::experience::learning_concepts))
+        .route("/learning/learned", get(crate::experience::learning_learned))
+        .route(
+            "/saved-questions",
+            get(crate::experience::list_saved).post(crate::experience::save_question),
+        )
+        .route(
+            "/saved-questions/by-question/{question_id}",
+            get(crate::experience::saved_by_question),
+        )
+        .route(
+            "/saved-questions/{id}",
+            axum::routing::patch(crate::experience::patch_saved).delete(crate::experience::delete_saved),
+        )
+        .route("/saved-questions/{id}/chat", post(crate::experience::chat_saved))
 }

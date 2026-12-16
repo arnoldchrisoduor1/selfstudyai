@@ -216,6 +216,9 @@ pub struct TutorRunState {
     pub needs_review: bool,
     #[serde(default)]
     pub application_question_id: Option<String>,
+    /// Outline ids whose lesson has been generated or refreshed in this run.
+    #[serde(default)]
+    pub lessons_prepared: Vec<String>,
 }
 
 impl TutorRunState {
@@ -236,6 +239,7 @@ impl TutorRunState {
             phase: TutorPhase::Teaching,
             needs_review,
             application_question_id: None,
+            lessons_prepared: Vec::new(),
         }
     }
 

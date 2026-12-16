@@ -99,6 +99,21 @@ pub async fn record_learning_outcome(
     if state.store.exists_for_attempt(&attempt.id).await? {
         return Ok(());
     }
+    // Tutor checks record their own section-level events.
+    if !cap_schedule_at_good {
+        crate::experience::record_event(
+            state,
+            &storage::tenant_user_id(),
+            &question.subject_id,
+            question.topic_id.as_deref(),
+            &question.stem,
+            None,
+            if in_test { "test" } else { "quiz" },
+            attempt.score as f64,
+            Some(&question.id),
+        )
+        .await;
+    }
 
     let retention = settings.settings.desired_retention;
     let mapped = score_to_rating(attempt.score as f64, &settings.settings.rating_thresholds);

@@ -11,7 +11,9 @@ mod web_search;
 
 pub use dedupe::{cosine_similarity, filter_near_duplicates};
 pub use error::QuestionsError;
-pub use generate::{generate_burst, ChunkContext, GenerateRequest, GenerateResult};
+pub use generate::{
+    generate_burst, question_hashes, ChunkContext, GenerateRequest, GenerateResult, EXERCISE_MARKER,
+};
 pub use grade::{
     apply_manual_override, assert_no_answer_leak, grade_from_ai_json, grade_mcq, strip_answer_fields,
     GradeResult,

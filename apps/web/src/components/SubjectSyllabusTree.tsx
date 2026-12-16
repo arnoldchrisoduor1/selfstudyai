@@ -24,8 +24,8 @@ interface ModuleNode {
 
 function buildModuleTree(rows: SyllabusModule[]): ModuleNode[] {
   const nodes = new Map<string, ModuleNode>();
-  for (const module of rows) {
-    nodes.set(module.id, { module, children: [] });
+  for (const entry of rows) {
+    nodes.set(entry.id, { module: entry, children: [] });
   }
   const roots: ModuleNode[] = [];
   for (const node of nodes.values()) {

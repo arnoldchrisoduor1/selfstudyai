@@ -125,7 +125,9 @@ pub async fn put_inference_mode(
     if !flags::enabled(state, "inference_mode").await {
         return Err(ApiError::NotFound);
     }
-    let mode = body.mode.trim();
+    let raw = body.mode.trim();
+    // The settings screen labels bring-your-own-key as "byo".
+    let mode = if raw == "byo" { "byok" } else { raw };
     match mode {
         "template" | "local" | "byok" | "cloud" => {}
         _ => return Err(ApiError::Invalid("invalid")),

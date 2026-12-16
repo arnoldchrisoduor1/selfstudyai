@@ -96,6 +96,11 @@ test("component gallery renders", async ({ page }) => {
   await page.goto("/dev/components/");
   await expect(page.getByTestId("component-gallery")).toBeVisible();
   await expect(page.getByTestId("gallery-button")).toBeVisible();
+  const lesson = page.getByTestId("study-content-gallery");
+  await expect(lesson.getByRole("heading", { name: "How a B-tree stays balanced" })).toBeVisible();
+  await expect(lesson.getByRole("listitem").filter({ hasText: "splits" }).first()).toBeVisible();
+  await expect(lesson.getByTestId("model-answer")).toContainText("leaves at the same depth");
+  await expect(lesson.getByRole("radio", { name: "It makes the root smaller" })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByRole("button", { name: "Open modal" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();

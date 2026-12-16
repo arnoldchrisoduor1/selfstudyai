@@ -7,6 +7,7 @@ mod content_repos;
 mod credits_repos;
 mod entities;
 mod error;
+mod experience_repos;
 mod foundations;
 pub mod fixtures;
 mod jobs;
@@ -57,6 +58,10 @@ pub use question_repos::{
 };
 pub use auth_repos::{AuthRepository, SESSION_KIND_BEARER, SESSION_KIND_COOKIE, TOKEN_KIND_RESET, TOKEN_KIND_VERIFY};
 pub use credits_repos::CreditsRepository;
+pub use experience_repos::{
+    ExperienceRepository, JournalRow, LearnerGoalRow, LearningEventRow, NewJournalEntry,
+    NewLearnerGoal, NewLearningEvent, NewSavedQuestion, SavedQuestionRow,
+};
 pub use tutor_repos::{
     NewTutorSession, TutorChunkRow, TutorMessageRow, TutorRepository, TutorSessionRow,
     TutorTopicRunRow,

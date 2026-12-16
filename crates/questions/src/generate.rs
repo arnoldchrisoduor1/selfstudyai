@@ -39,6 +39,70 @@ pub struct GenerateRequest {
     /// When false, that kind is dropped from the generation cycle. Both true by default.
     pub include_mcq: bool,
     pub include_written: bool,
+    /// Hashes of questions the learner has already seen (see `question_hashes`).
+    pub seen_hashes: Vec<String>,
+    /// Concepts the learner is shaky on; ask about them from a different angle.
+    pub focus_concepts: Vec<String>,
+    /// Extra steer used on retries so a regenerated burst differs from the last.
+    pub variation_hint: Option<String>,
+}
+
+/// Marker the API puts at the start of chunk text that came from a book's exercise section.
+pub const EXERCISE_MARKER: &str = "[BOOK EXERCISE] ";
+
+fn fnv64(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn normalize_text(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Stable hashes for a question: one for the stem and one for the stem with its sorted options.
+pub fn question_hashes(stem: &str, options: Option<&[String]>) -> (String, String) {
+    let stem_norm = normalize_text(stem);
+    let mut opts: Vec<String> = options
+        .unwrap_or(&[])
+        .iter()
+        .map(|o| normalize_text(o))
+        .collect();
+    opts.sort();
+    let stem_hash = format!("s{:016x}", fnv64(&stem_norm));
+    let full_hash = format!("f{:016x}", fnv64(&format!("{stem_norm}|{}", opts.join("|"))));
+    (stem_hash, full_hash)
+}
+
+fn extra_prompt(request: &GenerateRequest) -> String {
+    let mut out = String::new();
+    if !request.focus_concepts.is_empty() {
+        out.push_str(
+            "\nThe learner is shaky on these concepts. Include at least one question on them, \
+             approached from a different angle than a plain definition:\n",
+        );
+        for concept in request.focus_concepts.iter().take(5) {
+            out.push_str(&format!("- {concept}\n"));
+        }
+    }
+    if request.chunks.iter().any(|c| c.text.starts_with(EXERCISE_MARKER)) {
+        out.push_str(
+            "\nPassages marked [BOOK EXERCISE] are exercises from the book. Turn them into \
+             self-contained questions with a correct answer key; do not copy them verbatim.\n",
+        );
+    }
+    if let Some(hint) = request.variation_hint.as_deref().filter(|h| !h.trim().is_empty()) {
+        out.push_str(&format!("\nVariation: {hint}\n"));
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -58,7 +122,7 @@ pub async fn generate_burst(
         build_source_blocks(&request, web).await?;
 
     let system = generation_system_prompt(request.grounding);
-    let user = generation_user_prompt(
+    let mut user = generation_user_prompt(
         request.grounding,
         &levels,
         &kinds,
@@ -66,6 +130,7 @@ pub async fn generate_burst(
         request.topic_query.as_deref(),
         &request.existing_stems,
     );
+    user.push_str(&extra_prompt(&request));
     let messages = [
         ChatMessage {
             role: "system".into(),
@@ -111,6 +176,20 @@ pub async fn generate_burst(
     };
 
     parsed.retain(|item| !is_meta_book_stem(&item.stem));
+
+    if !request.seen_hashes.is_empty() {
+        let seen: std::collections::HashSet<&str> =
+            request.seen_hashes.iter().map(String::as_str).collect();
+        parsed.retain(|item| {
+            let (stem_hash, full_hash) = question_hashes(&item.stem, item.options.as_deref());
+            !seen.contains(stem_hash.as_str()) && !seen.contains(full_hash.as_str())
+        });
+        if parsed.is_empty() {
+            return Err(QuestionsError::Generation(
+                "all generated questions were already seen".into(),
+            ));
+        }
+    }
 
     // Align to requested burst size if model returned extras/short.
     parsed.truncate(request.burst_size);
@@ -345,10 +424,22 @@ fn to_new_question(
         GoldStatus::None
     };
 
-    let options = item
-        .options
-        .as_ref()
-        .map(|opts| serde_json::to_value(opts).unwrap_or(serde_json::Value::Null));
+    // Models tend to put the right answer first; order by a stem-keyed hash so position varies.
+    let options = item.options.as_ref().map(|opts| {
+        let mut shuffled = opts.clone();
+        shuffled.sort_by_key(|o| fnv64(&format!("{}|{o}", item.stem)));
+        serde_json::to_value(shuffled).unwrap_or(serde_json::Value::Null)
+    });
+
+    let from_exercise = request
+        .chunks
+        .iter()
+        .any(|c| c.text.starts_with(EXERCISE_MARKER) && citation_cites(&citation_value, &c.id));
+    let generated_by = if from_exercise {
+        format!("{}+book_exercise", request.provider_label)
+    } else {
+        request.provider_label.clone()
+    };
 
     NewQuestion {
         subject_id: request.subject_id.clone(),
@@ -366,9 +457,16 @@ fn to_new_question(
         is_gold: false,
         gold_status: gold_status.as_str().to_owned(),
         status: "active".into(),
-        generated_by: Some(request.provider_label.clone()),
+        generated_by: Some(generated_by),
         prompt_version: Some(PROMPT_VERSION.into()),
     }
     .normalized()
     .map_err(QuestionsError::Invalid)
+}
+
+fn citation_cites(citation: &serde_json::Value, chunk_id: &str) -> bool {
+    citation
+        .get("chunk_ids")
+        .and_then(|v| v.as_array())
+        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(chunk_id)))
 }

@@ -29,9 +29,11 @@ pub mod phase3;
 pub mod phase4;
 pub mod phase5;
 pub mod tutor_flow;
+pub mod tutor_lessons;
+pub mod experience;
 
-use axum::extract::DefaultBodyLimit;
-use axum::middleware::from_fn;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::middleware::{from_fn, Next};
 use axum::Router;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, COOKIE};
 use http::{HeaderName, HeaderValue, Method};
@@ -52,9 +54,22 @@ pub fn router(state: AppState, cors_origins: &[String]) -> Router {
         .max_upload_bytes
         .saturating_add(1024 * 1024)
         .max(2 * 1024 * 1024);
+    // Session is read on every request and stored as the tenant, including
+    // routes that forget to call with_data_tenant. Added first so it sits
+    // inside the log and CORS layers.
+    let tenant_state = state.clone();
     let mut app = routes::routes()
         .layer(DefaultBodyLimit::max(body_limit))
-        .with_state(state.clone());
+        .with_state(state);
+    app = app.layer(from_fn(move |req: Request, next: Next| {
+        let state = tenant_state.clone();
+        async move {
+            let user_id = crate::auth_context::optional_user(&state, req.headers())
+                .await
+                .map(|user| user.user_id);
+            storage::with_tenant_user(user_id, next.run(req)).await
+        }
+    }));
     app = app.layer(from_fn(log_request));
     app = app.layer(from_fn(attach_request_id));
     if let Some(cors) = cors_layer(cors_origins) {

@@ -1135,6 +1135,40 @@ export interface TutorOutlineStep {
   index: number;
   title: string;
   provenance: "from_source" | "supplemented";
+  state?: "done" | "current" | "upcoming";
+}
+
+export type TutorSectionState = "done" | "current" | "upcoming";
+
+export interface TutorSectionView {
+  index: number;
+  title: string;
+  state: TutorSectionState;
+}
+
+export interface TutorLessonCard {
+  title: string;
+  summary: string;
+  key_points: string[];
+  did_you_know: string | null;
+  example: string | null;
+  pitfall: string | null;
+  prerequisite: string | null;
+  must_know: string[];
+  web_notes: { title: string; summary: string; url: string }[];
+  source: "ai" | "extractive";
+}
+
+export interface TutorPageRef {
+  source_id: string;
+  page: number;
+  label: string;
+}
+
+export interface TutorChunkExtra {
+  id: string;
+  provenance: "from_source" | "supplemented";
+  text: string;
 }
 
 export interface TutorChunkView {
@@ -1143,6 +1177,9 @@ export interface TutorChunkView {
   provenance: "from_source" | "supplemented";
   citations: QuestionPublic["citations"];
   depth: number;
+  lesson?: TutorLessonCard | null;
+  pages?: TutorPageRef[];
+  extras?: TutorChunkExtra[];
 }
 
 export interface TutorMessage {
@@ -1176,6 +1213,9 @@ export interface TutorSessionView {
   replayed: boolean;
   suggest_move_on: boolean;
   outline: TutorOutlineStep[];
+  sections?: TutorSectionView[];
+  progress?: { completed: number; total: number };
+  lesson_complete?: boolean;
   current_chunk: TutorChunkView | null;
   pending_check: {
     covers_chunk_id: string;
@@ -1186,7 +1226,168 @@ export interface TutorSessionView {
   application_question: QuestionPublic | null;
   messages: TutorMessage[];
   gate: { passed: boolean; needs_review: boolean } | null;
-  feedback?: { score: number; question_id: string; provenance: string | null };
+  feedback?: {
+    score: number;
+    question_id: string;
+    provenance: string | null;
+    correct?: boolean;
+    correct_option?: string | null;
+    explanation?: string | null;
+    model_answer?: string | null;
+  };
+}
+
+export interface JournalEntry {
+  id: string;
+  session_id: string;
+  subject_id: string;
+  topic_id: string;
+  topic_title: string;
+  felt: string;
+  improve: string;
+  direction: string;
+  created_at: string;
+}
+
+export interface LearnerGoal {
+  id: string;
+  scope: "account" | "subject" | "topic";
+  subject_id: string | null;
+  topic_id: string | null;
+  text: string;
+  active: boolean;
+  created_at: string;
+}
+
+export interface ShakyConcept {
+  concept: string;
+  topic_id: string | null;
+  topic_title: string | null;
+  misses: number;
+  last_outcome: "understood" | "shaky" | "missed";
+  last_seen: string;
+  source: "tutor" | "quiz";
+}
+
+export interface LearnedConcept {
+  concept: string;
+  topic_id: string | null;
+  topic_title: string | null;
+  understood_count: number;
+  last_seen: string;
+}
+
+export interface SavedQuestion {
+  id: string;
+  question_id: string;
+  subject_id: string;
+  stem: string;
+  options: string[] | Record<string, string> | null;
+  correct_option: string | null;
+  model_answer: string | null;
+  explanation: string | null;
+  user_answer: string | null;
+  correct: boolean | null;
+  note: string | null;
+  created_at: string;
+}
+
+function scopeQuery(params: Record<string, string | undefined>): string {
+  const entries = Object.entries(params).filter(([, value]) => value);
+  if (entries.length === 0) return "";
+  return `?${entries.map(([key, value]) => `${key}=${encodeURIComponent(value as string)}`).join("&")}`;
+}
+
+export function saveTutorJournal(
+  sessionId: string,
+  input: { felt: string; improve: string; direction: string },
+): Promise<{ id: string }> {
+  return apiSend("POST", `/tutor/sessions/${sessionId}/journal`, input);
+}
+
+export async function listJournal(scope: { subject_id?: string; topic_id?: string } = {}): Promise<JournalEntry[]> {
+  const body = await apiGet<{ items: JournalEntry[] }>(`/journal${scopeQuery(scope)}`);
+  return body.items;
+}
+
+export async function listLearnerGoals(
+  scope: { subject_id?: string; topic_id?: string } = {},
+): Promise<LearnerGoal[]> {
+  const body = await apiGet<{ items: LearnerGoal[] }>(`/learner-goals${scopeQuery(scope)}`);
+  return body.items;
+}
+
+export function createLearnerGoal(input: {
+  scope: LearnerGoal["scope"];
+  subject_id?: string;
+  topic_id?: string;
+  text: string;
+}): Promise<LearnerGoal> {
+  return apiSend("POST", "/learner-goals", input);
+}
+
+export function updateLearnerGoal(id: string, patch: { text?: string; active?: boolean }): Promise<LearnerGoal> {
+  return apiSend("PATCH", `/learner-goals/${id}`, patch);
+}
+
+export function deleteLearnerGoal(id: string): Promise<void> {
+  return apiSend("DELETE", `/learner-goals/${id}`);
+}
+
+export async function listShakyConcepts(
+  scope: { subject_id?: string; topic_id?: string } = {},
+): Promise<ShakyConcept[]> {
+  const body = await apiGet<{ items: ShakyConcept[] }>(`/learning/concepts${scopeQuery({ status: "shaky", ...scope })}`);
+  return body.items;
+}
+
+export async function listLearnedConcepts(
+  scope: { subject_id?: string; topic_id?: string } = {},
+): Promise<LearnedConcept[]> {
+  const body = await apiGet<{ items: LearnedConcept[] }>(`/learning/learned${scopeQuery(scope)}`);
+  return body.items;
+}
+
+export function saveQuestion(input: {
+  question_id: string;
+  session_id?: string;
+  user_answer?: string;
+  correct?: boolean;
+  note?: string;
+}): Promise<SavedQuestion> {
+  return apiSend("POST", "/saved-questions", input);
+}
+
+export async function listSavedQuestions(subjectId?: string): Promise<SavedQuestion[]> {
+  const body = await apiGet<{ items: SavedQuestion[] }>(`/saved-questions${scopeQuery({ subject_id: subjectId })}`);
+  return body.items;
+}
+
+export function updateSavedQuestion(id: string, patch: { note: string }): Promise<SavedQuestion> {
+  return apiSend("PATCH", `/saved-questions/${id}`, patch);
+}
+
+export function deleteSavedQuestion(id: string): Promise<void> {
+  return apiSend("DELETE", `/saved-questions/${id}`);
+}
+
+/** Resolves to null when the question has not been saved. */
+export async function getSavedQuestionByQuestion(questionId: string): Promise<SavedQuestion | null> {
+  try {
+    return await apiGet<SavedQuestion>(`/saved-questions/by-question/${encodeURIComponent(questionId)}`);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+export async function chatAboutSavedQuestion(
+  id: string,
+  text: string,
+  history: { role: "user" | "assistant"; content: string }[] = [],
+): Promise<string> {
+  const body = await apiSend<{ reply: string }>("POST", `/saved-questions/${id}/chat`, { text, history });
+  return body.reply;
 }
 
 export interface TutorSessionSummary {

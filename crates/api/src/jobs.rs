@@ -529,6 +529,9 @@ async fn generate_questions(state: &AppState, source_id: &str) -> Result<(), Str
         propose_gold_for_core: false,
         include_mcq: true,
         include_written: true,
+        seen_hashes: Vec::new(),
+        focus_concepts: Vec::new(),
+        variation_hint: None,
     };
     let generated = questions::generate_burst(provider, None, request)
         .await

@@ -62,7 +62,7 @@ function modeFromKind(kind: string | undefined): Mode {
 
 function modeFromApi(mode: string): Mode | null {
   if (mode === "cloud") return "cloud";
-  if (mode === "byo") return "byo";
+  if (mode === "byo" || mode === "byok") return "byo";
   if (mode === "local") return "local";
   return null;
 }
@@ -190,7 +190,7 @@ export function AiModelsPanel() {
     if (mode !== savedMode) {
       if (inferenceOn) {
         try {
-          const apiMode = mode === "local" ? "local" : mode === "byo" ? "byo" : "cloud";
+          const apiMode = mode === "local" ? "local" : mode === "byo" ? "byok" : "cloud";
           const providerId = providerForMode(providers, mode);
           if ((mode === "local" || mode === "byo") && !providerId) {
             push("Add a matching provider before saving this mode", "warning");

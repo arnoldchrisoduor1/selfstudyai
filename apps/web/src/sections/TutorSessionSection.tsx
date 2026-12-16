@@ -8,22 +8,19 @@ import { Card } from "@self-study/ui/Card";
 import { ContentChunk } from "@self-study/ui/ContentChunk";
 import { EmptyState } from "@self-study/ui/EmptyState";
 import { ErrorState } from "@self-study/ui/ErrorState";
-import { FeedbackPanel } from "@self-study/ui/FeedbackPanel";
 import { Icon } from "@self-study/ui/Icon";
 import { LessonSkeleton } from "@self-study/ui/LoadingSkeletons";
 import { MessageList, type MessageListItem } from "@self-study/ui/MessageList";
 import { Modal } from "@self-study/ui/Modal";
 import { OptionList } from "@self-study/ui/OptionList";
 import { PageHeader } from "@self-study/ui/PageHeader";
-import { ProgressRail } from "@self-study/ui/ProgressRail";
 import { ProvenanceBadge, type Provenance } from "@self-study/ui/ProvenanceBadge";
 import { QuestionCard } from "@self-study/ui/QuestionCard";
 import { ResultCard } from "@self-study/ui/ResultCard";
-import { SourceSnippet } from "@self-study/ui/SourceSnippet";
 import { Textarea } from "@self-study/ui/Textarea";
+import { useToast } from "@self-study/ui/useToast";
 import {
   ApiError,
-  fetchSourcePageObjectUrl,
   getTutorSession,
   listSources,
   listSubjects,
@@ -47,7 +44,12 @@ import {
   isTutorLessonTopic,
   TutorTopicPicker,
 } from "@/components/TutorTopicPicker";
-import { useChunkSourceSnippet } from "@/hooks/useChunkSourceSnippet";
+import { SectionCompleteBanner, TutorCheckFeedback } from "@/components/TutorFeedback";
+import { TutorLearningPanels } from "@/components/TutorLearningPanels";
+import { TutorLessonCard } from "@/components/TutorLessonCard";
+import { TutorReflectionForm } from "@/components/TutorReflectionForm";
+import { TutorSectionRail, type RailSection } from "@/components/TutorSectionRail";
+import { TutorSourcePages } from "@/components/TutorSourcePages";
 import { basePath } from "@/lib/nav";
 
 function actionId(prefix: string): string {
@@ -123,10 +125,48 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
   const [confirm, setConfirm] = useState<"skip_check" | "skip_topic" | null>(null);
   const [failedChat, setFailedChat] = useState<string | null>(null);
   const [previewChallenge, setPreviewChallenge] = useState<Topic | null>(null);
-  const chunkBodyRef = useRef<HTMLDivElement>(null);
-  const sourceSnippetChunkId =
-    session?.current_chunk?.citations?.chunk_ids?.[0] ?? session?.current_chunk?.id ?? null;
-  const sourceSnippet = useChunkSourceSnippet(sourceSnippetChunkId);
+  const { push } = useToast();
+  const [banner, setBanner] = useState<{ title: string; mastered: boolean } | null>(null);
+  const [reflectionDone, setReflectionDone] = useState(0);
+  const completedMark = useRef({ id: "", n: 0 });
+  const feedbackMark = useRef({ key: "", streak: 0 });
+
+  const liveSessionId = session?.session_id ?? "";
+  const liveCompleted = session?.progress?.completed ?? 0;
+  const liveFeedback = session?.feedback ?? null;
+
+  useEffect(() => {
+    if (!session) return;
+    const mark = completedMark.current;
+    if (mark.id !== session.session_id) {
+      completedMark.current = { id: session.session_id, n: liveCompleted };
+      setBanner(null);
+      return;
+    }
+    if (liveCompleted > mark.n) {
+      mark.n = liveCompleted;
+      const mastered = liveFeedback ? (liveFeedback.correct ?? liveFeedback.score >= 0.7) : false;
+      setBanner({ title: session.sections?.[liveCompleted - 1]?.title ?? "", mastered });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveSessionId, liveCompleted]);
+
+  useEffect(() => {
+    if (!banner) return;
+    const timer = window.setTimeout(() => setBanner(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [banner]);
+
+  useEffect(() => {
+    if (!liveFeedback) return;
+    const key = `${liveSessionId}:${liveFeedback.question_id}:${liveFeedback.score}`;
+    const mark = feedbackMark.current;
+    if (mark.key === key) return;
+    mark.key = key;
+    const correct = liveFeedback.correct ?? liveFeedback.score >= 0.7;
+    mark.streak = correct ? mark.streak + 1 : 0;
+    if (mark.streak >= 3) push(`${mark.streak} correct in a row — nice streak!`, "success");
+  }, [liveFeedback, liveSessionId, push]);
 
   const loadPicker = useCallback(async () => {
     const [subjectRows, sessionRows] = await Promise.all([listSubjects(), listTutorSessions()]);
@@ -444,20 +484,128 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
             </ul>
           )}
         </Card>
+        {subjectId ? <TutorLearningPanels subjectId={subjectId} refreshKey={sessions.length} /> : null}
       </section>
     );
   }
 
   const blocked = session.credit_blocked;
   const ended = Boolean(session.ended_at);
+  const aiUnavailable = !session.ai_available;
   const depthCapped = session.depth_reached >= session.max_depth;
   const question = session.pending_check?.question ?? null;
   const application = session.phase === "gate_passed" ? session.application_question : null;
   const activeQuestion = question ?? application;
   const options = activeQuestion ? optionLabels(activeQuestion.options) : [];
   const messages = toMessages(session.messages, pendingMessage);
-  const railIndex = session.outline.findIndex((step) => step.id === session.current_chunk?.id);
-  const currentIndex = railIndex >= 0 ? railIndex : 0;
+  const total = session.progress?.total ?? session.outline.length;
+  const markN = completedMark.current.id === session.session_id ? completedMark.current.n : 0;
+  const serverCompleted = session.progress?.completed ?? session.sections?.filter((s) => s.state === "done").length ?? 0;
+  // Never show progress going backwards within a session.
+  const completed = Math.min(Math.max(serverCompleted, markN), total);
+  const lessonComplete =
+    session.lesson_complete ?? (session.phase === "topic_done" || (session.phase === "gate_passed" && ended));
+  const railSections: RailSection[] = (
+    session.sections ??
+    session.outline.map((step, index) => ({
+      index,
+      title: step.title,
+      state: step.state ?? (step.id === session.current_chunk?.id ? ("current" as const) : ("upcoming" as const)),
+    }))
+  ).map((section) => ({
+    index: section.index,
+    title: section.title,
+    state:
+      section.index < completed || section.state === "done"
+        ? "done"
+        : section.state === "current" && !lessonComplete
+          ? "current"
+          : "upcoming",
+  }));
+  const currentSection = railSections.find((section) => section.state === "current") ?? null;
+  const showReflection =
+    lessonComplete || ended || ["topic_done", "gate_passed", "gate_failed"].includes(session.phase);
+  const sourceExcerpt = session.current_chunk?.citations?.excerpt || session.current_chunk?.text || "";
+  const teachingFooter =
+    session.phase === "teaching" && !ended ? (
+      <div className="flex flex-col gap-sm">
+        <ActionBar>
+          <Button
+            data-testid="tutor-got-it"
+            disabled={blocked || busy}
+            onClick={() =>
+              run(() =>
+                tutorAct(session.session_id, {
+                  action: "got_it",
+                  action_id: actionId("got"),
+                  expected_step: session.step,
+                }),
+              )
+            }
+          >
+            Got it
+          </Button>
+          <Button
+            variant="secondary"
+            data-testid="tutor-go-deeper"
+            disabled={blocked || aiUnavailable || depthCapped || busy}
+            onClick={() =>
+              run(() =>
+                tutorAct(session.session_id, {
+                  action: "go_deeper",
+                  action_id: actionId("deep"),
+                  expected_step: session.step,
+                }),
+              )
+            }
+          >
+            Go deeper
+          </Button>
+          <Button
+            variant="secondary"
+            data-testid="tutor-explain"
+            disabled={blocked || aiUnavailable || busy}
+            onClick={() =>
+              run(() =>
+                tutorAct(session.session_id, {
+                  action: "explain_differently",
+                  action_id: actionId("explain"),
+                  expected_step: session.step,
+                }),
+              )
+            }
+          >
+            Explain differently
+          </Button>
+          <Button variant="quiet" data-testid="tutor-skip-topic" disabled={busy} onClick={() => setConfirm("skip_topic")}>
+            Skip topic
+          </Button>
+        </ActionBar>
+        {busy ? (
+          <p
+            role="status"
+            className="inline-flex items-center gap-xs text-body-md font-medium text-primary"
+            data-testid="tutor-busy"
+          >
+            <Icon name="progress_activity" size="sm" className="motion-safe:animate-spin" />
+            Preparing the next step…
+          </p>
+        ) : (
+          <p className="text-body-sm text-text-muted">
+            Choose <strong className="font-semibold text-foreground">Got it</strong> when this makes sense. Not clear
+            yet? Go deeper, or ask for a different explanation.
+          </p>
+        )}
+        {depthCapped ? (
+          <p className="text-body-sm text-text-muted" data-testid="tutor-deeper-cap">
+            You&apos;ve gone as deep as this step allows. More depth unlocks on the next step.
+          </p>
+        ) : null}
+        {session.suggest_move_on ? (
+          <p className="text-body-sm text-text-muted">This step has been explained enough times. Move on when you&apos;re ready.</p>
+        ) : null}
+      </div>
+    ) : null;
 
   return (
     <section
@@ -472,7 +620,9 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
         description={
           blocked
             ? "Credit cap reached for this session."
-            : `Step ${currentIndex + 1} of ${session.outline.length}${session.outline[currentIndex]?.title ? ` · ${session.outline[currentIndex].title}` : ""}`
+            : lessonComplete
+              ? `All ${total} sections covered`
+              : `Section ${(currentSection?.index ?? completed) + 1} of ${total}${currentSection?.title ? ` · ${currentSection.title}` : ""}`
         }
       />
       {notice ? (
@@ -492,137 +642,30 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
           <p className="text-body-md text-foreground">This session ended after it sat idle. Start the topic again to continue.</p>
         </Card>
       ) : null}
-      <div className="grid grid-cols-1 items-start gap-lg xl:grid-cols-[16rem_minmax(0,1fr)]">
-        <ProgressRail
-          steps={session.outline.map((step, index) => ({
-            id: step.id,
-            label: step.title || `Step ${index + 1}`,
-          }))}
-          currentIndex={currentIndex}
-        />
-        <div className="mx-auto grid w-full min-w-0 max-w-reading grid-cols-1 items-start gap-lg xl:grid-cols-[minmax(0,1fr)_min(18rem,36%)]">
+      <div className="grid grid-cols-1 items-start gap-lg xl:grid-cols-[15rem_minmax(0,1fr)_20rem]">
+        <div className="xl:sticky xl:top-md">
+          <TutorSectionRail sections={railSections} completed={completed} />
+        </div>
+        <div className="grid w-full min-w-0 grid-cols-1 items-start gap-lg">
+          {banner ? <SectionCompleteBanner title={banner.title} mastered={banner.mastered} /> : null}
           {session.current_chunk ? (
-            <Card>
-              <div ref={chunkBodyRef}>
-              {!session.ai_available ? (
-                <p className="mb-sm text-body-sm text-text-muted" data-testid="tutor-ai-unavailable">
-                  AI explanations unavailable — add a provider in Settings.
-                </p>
-              ) : null}
-              <ContentChunk
-                key={`${session.current_chunk.id}-${session.step}`}
-                markdown={session.current_chunk.text}
-                data-testid="tutor-chunk"
-                header={
-                  <ProvenanceBadge provenance={asProvenance(session.current_chunk.provenance)} />
-                }
-              />
-              </div>
-            </Card>
+            <TutorLessonCard
+              lesson={session.current_chunk.lesson}
+              fallbackText={session.current_chunk.text}
+              supplemented={session.current_chunk.provenance === "supplemented"}
+              resetKey={`${session.current_chunk.id}-${session.step}`}
+              footer={teachingFooter}
+              notice={
+                !session.ai_available ? (
+                  <p id="tutor-ai-unavailable" className="text-body-sm text-text-muted" data-testid="tutor-ai-unavailable">
+                    Deeper explanations and chat need an AI provider. Add one in Settings.
+                  </p>
+                ) : null
+              }
+            />
           ) : (
             <EmptyState title="No chunk" message="This session has no current passage." />
           )}
-          {session.current_chunk ? (
-            <SourceSnippet
-              anchor={sourceSnippet.anchor}
-              anchorLoading={sourceSnippet.anchorLoading}
-              imageUrl={sourceSnippet.imageUrl}
-              imageLoading={sourceSnippet.imageLoading}
-              imageError={sourceSnippet.imageError}
-              onOpenPage={async () => {
-                if (!sourceSnippet.sourceId || !sourceSnippet.page) return;
-                const url = await fetchSourcePageObjectUrl(sourceSnippet.sourceId, sourceSnippet.page);
-                window.open(url, "_blank", "noopener,noreferrer");
-              }}
-              onShowText={() => chunkBodyRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
-              data-testid="tutor-source-snippet"
-            />
-          ) : null}
-
-          {session.phase === "teaching" && !ended ? (
-            <div className="flex flex-col gap-sm">
-              <ActionBar>
-                <Button
-                  data-testid="tutor-got-it"
-                  disabled={blocked || busy}
-                  onClick={() =>
-                    run(() =>
-                      tutorAct(session.session_id, {
-                        action: "got_it",
-                        action_id: actionId("got"),
-                        expected_step: session.step,
-                      }),
-                    )
-                  }
-                >
-                  Got it
-                </Button>
-                <Button
-                  variant="secondary"
-                  data-testid="tutor-go-deeper"
-                  disabled={blocked || depthCapped || busy}
-                  onClick={() =>
-                    run(() =>
-                      tutorAct(session.session_id, {
-                        action: "go_deeper",
-                        action_id: actionId("deep"),
-                        expected_step: session.step,
-                      }),
-                    )
-                  }
-                >
-                  Go deeper
-                </Button>
-                <Button
-                  variant="secondary"
-                  data-testid="tutor-explain"
-                  disabled={blocked || busy}
-                  onClick={() =>
-                    run(() =>
-                      tutorAct(session.session_id, {
-                        action: "explain_differently",
-                        action_id: actionId("explain"),
-                        expected_step: session.step,
-                      }),
-                    )
-                  }
-                >
-                  Explain differently
-                </Button>
-                <Button
-                  variant="quiet"
-                  data-testid="tutor-skip-topic"
-                  disabled={busy}
-                  onClick={() => setConfirm("skip_topic")}
-                >
-                  Skip topic
-                </Button>
-              </ActionBar>
-              {busy ? (
-                <p
-                  role="status"
-                  className="inline-flex items-center gap-xs text-body-md font-medium text-primary"
-                  data-testid="tutor-busy"
-                >
-                  <Icon name="progress_activity" size="sm" className="motion-safe:animate-spin" />
-                  Preparing the next step…
-                </p>
-              ) : (
-                <p className="text-body-md text-text-muted">
-                  Choose <strong className="font-semibold text-foreground">Got it</strong> when this makes sense. Not
-                  clear yet? Go deeper, or ask for a different explanation.
-                </p>
-              )}
-              {depthCapped ? (
-                <p className="text-body-sm text-text-muted" data-testid="tutor-deeper-cap">
-                  You&apos;ve gone as deep as this step allows. More depth unlocks on the next step.
-                </p>
-              ) : null}
-              {session.suggest_move_on ? (
-                <p className="text-body-sm text-text-muted">This step has been explained enough times. Move on when you&apos;re ready.</p>
-              ) : null}
-            </div>
-          ) : null}
 
           {activeQuestion && !ended ? (
             <Card data-testid={application ? "tutor-application" : "tutor-check"}>
@@ -674,15 +717,29 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
           ) : null}
 
           {session.feedback ? (
-            <div data-testid="tutor-feedback">
-              <FeedbackPanel
-                score={session.feedback.score}
-                verdict={session.feedback.score >= 0.7 ? "correct" : session.feedback.score >= 0.4 ? "partial" : "incorrect"}
-                citations={{ type: session.feedback.provenance ?? undefined }}
-              />
-              <ProvenanceBadge provenance={asProvenance(session.feedback.provenance)} />
+            <div className="flex flex-col gap-xs">
+              <TutorCheckFeedback feedback={session.feedback} />
+              <div>
+                <ProvenanceBadge provenance={asProvenance(session.feedback.provenance)} />
+              </div>
             </div>
           ) : null}
+          {session.current_chunk?.extras?.map((extra, index) => (
+            <Card
+              key={extra.id}
+              data-testid="tutor-extra-explanation"
+              className="flex flex-col gap-sm border-primary-border bg-primary-subtle motion-safe:animate-[callout-in_360ms_cubic-bezier(0.16,1,0.3,1)_both]"
+            >
+              <div className="flex items-center gap-xs">
+                <Icon name="auto_awesome" size="sm" className="text-primary" />
+                <h2 className="font-heading text-headline-sm text-foreground">
+                  {index === 0 ? "A deeper look" : "Another explanation"}
+                </h2>
+                <ProvenanceBadge provenance={asProvenance(extra.provenance)} />
+              </div>
+              <ContentChunk markdown={extra.text} size="md" />
+            </Card>
+          ))}
 
           {session.phase === "gate_failed" ? (
             <div data-testid="tutor-gate-fail">
@@ -718,6 +775,14 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
             </div>
           ) : null}
 
+          {showReflection ? (
+            <TutorReflectionForm
+              key={session.session_id}
+              sessionId={session.session_id}
+              onDone={() => setReflectionDone((n) => n + 1)}
+            />
+          ) : null}
+
           <Card className="flex flex-col gap-md">
             <div>
               <h2 className="font-heading text-headline-sm text-foreground">Ask the tutor</h2>
@@ -736,7 +801,8 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
             <Textarea
               label="Your question"
               value={chatText}
-              disabled={chatBusy || blocked || ended}
+              disabled={chatBusy || blocked || ended || aiUnavailable}
+              aria-describedby={aiUnavailable ? "tutor-ai-unavailable" : undefined}
               data-testid="tutor-chat"
               placeholder="Ask a question about this step…"
               onChange={(event) => setChatText(event.target.value)}
@@ -750,13 +816,27 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
             <Button
               className="self-end"
               data-testid="tutor-chat-send"
-              disabled={chatBusy || blocked || ended || chatText.trim().length === 0}
+              disabled={chatBusy || blocked || ended || aiUnavailable || chatText.trim().length === 0}
               onClick={() => void sendChat(chatText)}
             >
               <Icon name="send" size="sm" />
               {chatBusy ? "Thinking…" : "Send"}
             </Button>
           </Card>
+        </div>
+        <div className="flex min-w-0 flex-col gap-md xl:sticky xl:top-md">
+          {session.current_chunk ? (
+            <TutorSourcePages
+              pages={session.current_chunk.pages ?? []}
+              excerpt={sourceExcerpt}
+              resetKey={`${session.current_chunk.id}`}
+            />
+          ) : null}
+          <TutorLearningPanels
+            subjectId={session.subject_id}
+            topicId={session.topic_id}
+            refreshKey={`${session.session_id}-${completed}-${reflectionDone}-${session.phase}`}
+          />
         </div>
       </div>
 

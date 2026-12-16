@@ -17,12 +17,15 @@ import { useToast } from "@self-study/ui/useToast";
 
 import {
   buryCard,
+  deleteSavedQuestion,
   endSession,
   fetchBurst,
   flagQuestion,
+  getSavedQuestionByQuestion,
   listFlags,
   overrideGrade,
   previewIntervals,
+  saveQuestion,
   submitAnswer,
   toggleGold,
   type AnswerResponse,
@@ -58,6 +61,42 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
   const [ratingsOn, setRatingsOn] = useState(false);
   const [intervals, setIntervals] = useState<RatingIntervals | null>(null);
   const feedbackChunkId = feedback?.question.citations?.chunk_ids?.[0] ?? null;
+  const feedbackQuestionId = feedback?.question.id ?? null;
+  const [savedId, setSavedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSavedId(null);
+    if (!feedbackQuestionId) return;
+    let live = true;
+    getSavedQuestionByQuestion(feedbackQuestionId)
+      .then((row) => live && setSavedId(row?.id ?? null))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [feedbackQuestionId]);
+
+  async function toggleSaved() {
+    if (!feedback) return;
+    try {
+      if (savedId) {
+        await deleteSavedQuestion(savedId);
+        setSavedId(null);
+        push("Removed from saved questions", "success");
+      } else {
+        const row = await saveQuestion({
+          question_id: feedback.question.id,
+          session_id: sessionId,
+          user_answer: feedback.attempt.selected_option ?? feedback.attempt.answer_text ?? undefined,
+          correct: feedback.attempt.verdict === "correct",
+        });
+        setSavedId(row.id);
+        push("Saved for later", "success");
+      }
+    } catch {
+      push("Could not update saved questions", "error");
+    }
+  }
   const sourceSnippet = useChunkSourceSnippet(feedbackChunkId);
 
   const loadBurst = useCallback(() => {
@@ -446,6 +485,15 @@ export function StudySessionSection({ sessionId }: StudySessionSectionProps) {
             data-testid="quiz-source-snippet"
           />
           <div className="flex flex-wrap gap-md">
+            <Button
+              variant="quiet"
+              data-testid="save-question"
+              aria-pressed={savedId !== null}
+              onClick={() => void toggleSaved()}
+            >
+              <Icon name={savedId ? "bookmark_added" : "bookmark_add"} size="sm" />
+              {savedId ? "Saved" : "Save for later"}
+            </Button>
             <Button
               variant="quiet"
               data-testid="flag-question"

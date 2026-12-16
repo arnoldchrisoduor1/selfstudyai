@@ -958,7 +958,121 @@ impl MigratorTrait for Migrator {
             Box::new(Migration011Phase5),
             Box::new(Migration012Tutor),
             Box::new(Migration013TopicStudyFlags),
+            Box::new(Migration014TutorExperience),
         ]
+    }
+}
+
+pub struct Migration014TutorExperience;
+
+impl MigrationName for Migration014TutorExperience {
+    fn name(&self) -> &str {
+        "m20241201_014_tutor_experience"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration014TutorExperience {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            CREATE TABLE IF NOT EXISTS tutor_lessons (
+                id TEXT PRIMARY KEY NOT NULL,
+                topic_id TEXT NOT NULL,
+                section_key TEXT NOT NULL,
+                prompt_version TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tutor_lessons_key ON tutor_lessons (topic_id, section_key, prompt_version);
+
+            CREATE TABLE IF NOT EXISTS learning_events (
+                id TEXT PRIMARY KEY NOT NULL,
+                user_id TEXT,
+                subject_id TEXT NOT NULL,
+                topic_id TEXT,
+                concept TEXT NOT NULL,
+                detail TEXT,
+                source TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                question_id TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_learning_events_subject ON learning_events (subject_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS lesson_journal (
+                id TEXT PRIMARY KEY NOT NULL,
+                user_id TEXT,
+                session_id TEXT NOT NULL,
+                subject_id TEXT NOT NULL,
+                topic_id TEXT NOT NULL,
+                felt TEXT NOT NULL DEFAULT '',
+                improve TEXT NOT NULL DEFAULT '',
+                direction TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_lesson_journal_topic ON lesson_journal (subject_id, topic_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS learner_goals (
+                id TEXT PRIMARY KEY NOT NULL,
+                user_id TEXT,
+                scope TEXT NOT NULL,
+                subject_id TEXT,
+                topic_id TEXT,
+                text TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS saved_questions (
+                id TEXT PRIMARY KEY NOT NULL,
+                user_id TEXT,
+                question_id TEXT NOT NULL,
+                subject_id TEXT NOT NULL,
+                session_id TEXT,
+                user_answer TEXT,
+                correct INTEGER,
+                note TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_saved_questions_question ON saved_questions (question_id);
+
+            CREATE TABLE IF NOT EXISTS seen_questions (
+                id TEXT PRIMARY KEY NOT NULL,
+                user_id TEXT,
+                subject_id TEXT NOT NULL,
+                topic_id TEXT,
+                hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_seen_questions_subject ON seen_questions (subject_id, hash);
+
+            INSERT INTO feature_flags (name, enabled, updated_at) VALUES
+                ('tutor_lesson_plan', 1, '1970-01-01T00:00:00Z'),
+                ('web_enrichment', 0, '1970-01-01T00:00:00Z');
+            "#,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        db.execute_unprepared(
+            r#"
+            DROP TABLE IF EXISTS seen_questions;
+            DROP TABLE IF EXISTS saved_questions;
+            DROP TABLE IF EXISTS learner_goals;
+            DROP TABLE IF EXISTS lesson_journal;
+            DROP TABLE IF EXISTS learning_events;
+            DROP TABLE IF EXISTS tutor_lessons;
+            DELETE FROM feature_flags WHERE name IN ('tutor_lesson_plan', 'web_enrichment');
+            "#,
+        )
+        .await?;
+        Ok(())
     }
 }
 

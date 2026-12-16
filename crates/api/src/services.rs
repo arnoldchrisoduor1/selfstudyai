@@ -8,13 +8,14 @@ use questions::{
 };
 use serde::Serialize;
 use storage::{
-    AttemptRepository, ChunkRepository, CreditsRepository, LearningSettingsRepository,
+    AttemptRepository, ChunkRepository, CreditsRepository, ExperienceRepository,
+    LearningSettingsRepository,
     NewAttemptRow, NewUsageEvent, QuestionRepository, QuestionSettingsRepository, Store,
     StudySessionRepository, SubjectRepository, TopicRepository, UsageEventRepository,
     WebSearchProviderRepository,
 };
 use study_core::{
-    Attempt, GroundingMode, NewStudySession, Question, QuestionFilter, QuestionKind, QuestionPublic,
+    new_id, Attempt, GroundingMode, NewStudySession, Question, QuestionFilter, QuestionKind, QuestionPublic,
     QuestionSettings, SessionItemKind, SessionScope, StudySession, SETTING_DEDUPE_THRESHOLD,
     SETTING_WEB_SEARCH_PROVIDER,
 };
@@ -159,15 +160,19 @@ pub async fn fetch_burst(
 }
 
 fn spawn_pregenerate(state: AppState, session: StudySession, burst_index: i32) {
+    let user_id = storage::tenant_user_id();
     tokio::spawn(async move {
-        if let Err(err) = generate_and_attach(&state, &session, burst_index, None).await {
-            tracing::warn!(
-                session_id = %session.id,
-                burst_index,
-                error = %err_to_string(&err),
-                "burst pregeneration failed"
-            );
-        }
+        storage::with_tenant_user(user_id, async move {
+            if let Err(err) = generate_and_attach(&state, &session, burst_index, None).await {
+                tracing::warn!(
+                    session_id = %session.id,
+                    burst_index,
+                    error = %err_to_string(&err),
+                    "burst pregeneration failed"
+                );
+            }
+        })
+        .await;
     });
 }
 
@@ -231,7 +236,14 @@ async fn generate_and_attach(
 
     let web = load_web_search(&state.store).await?;
 
-    let chunks = load_chunk_contexts(&state.store, &session.subject_id, &scope).await?;
+    let user = storage::tenant_user_id();
+    let seen_hashes = state.store.list_seen_hashes(&user, &session.subject_id).await?;
+    let focus_concepts = crate::experience::shaky_labels(state, &user, &session.subject_id, &scope.topic_ids).await;
+
+    let mut chunks = load_chunk_contexts(&state.store, &session.subject_id, &scope).await?;
+    if grounding == GroundingMode::Notes {
+        chunks.extend(load_exercise_chunks(&state.store, &session.subject_id, &scope).await?);
+    }
     // Subject name drives online expert mode (and optional web orientation).
     let subject_name = state
         .store
@@ -297,25 +309,63 @@ async fn generate_and_attach(
     } else {
         settings.cognitive_mix
     };
-    let burst_result = generate_burst(
-        provider,
-        web,
-        GenerateRequest {
-            subject_id: session.subject_id.clone(),
-            grounding,
-            burst_size: session.burst_size.max(1) as usize,
-            mix,
-            chunks,
-            topic_query,
-            existing_stems,
-            dedupe_threshold: dedupe,
-            provider_label: provider_label.clone(),
-            propose_gold_for_core: true,
-            include_mcq: kinds.mcq,
-            include_written: kinds.written,
-        },
-    )
-    .await;
+    const MAX_UNSEEN_ATTEMPTS: usize = 3;
+    let mut attempt = 0usize;
+    let burst_result = loop {
+        let attempt_chunks = if attempt == 0 {
+            chunks.clone()
+        } else {
+            let mut next = load_chunk_contexts(&state.store, &session.subject_id, &scope).await?;
+            if grounding == GroundingMode::Notes {
+                next.extend(load_exercise_chunks(&state.store, &session.subject_id, &scope).await?);
+            }
+            next
+        };
+        let outcome = generate_burst(
+            provider.clone(),
+            web.clone(),
+            GenerateRequest {
+                subject_id: session.subject_id.clone(),
+                grounding,
+                burst_size: session.burst_size.max(1) as usize,
+                mix: mix.clone(),
+                chunks: attempt_chunks,
+                topic_query: topic_query.clone(),
+                existing_stems: existing_stems.clone(),
+                dedupe_threshold: dedupe,
+                provider_label: provider_label.clone(),
+                propose_gold_for_core: true,
+                include_mcq: kinds.mcq,
+                include_written: kinds.written,
+                seen_hashes: seen_hashes.clone(),
+                focus_concepts: focus_concepts.clone(),
+                variation_hint: (attempt > 0).then(|| {
+                    format!(
+                        "Attempt {}: earlier questions were already seen. Cover different sections, sub-topics, and question angles.",
+                        attempt + 1
+                    )
+                }),
+            },
+        )
+        .await;
+        match outcome {
+            Err(questions::QuestionsError::Generation(message))
+                if message.contains("already seen") && attempt + 1 < MAX_UNSEEN_ATTEMPTS =>
+            {
+                attempt += 1;
+            }
+            Err(questions::QuestionsError::Generation(message)) if message.contains("already seen") => {
+                if let Some(ref reservation_id) = cloud_reservation {
+                    let _ = state.store.release_reservation(reservation_id).await;
+                }
+                return Err(ApiError::Upstream(
+                    "No new questions available for this scope: you have seen what can be generated. Try another topic or add material."
+                        .into(),
+                ));
+            }
+            other => break other,
+        }
+    };
 
     let result = match burst_result {
         Ok(r) => r,
@@ -345,6 +395,22 @@ async fn generate_and_attach(
             tokens_in: 0,
             tokens_out: result.questions.len() as i32,
         })
+        .await?;
+
+    let seen_topic = scope.topic_ids.first().cloned();
+    let mut fresh_hashes = Vec::new();
+    for q in &result.questions {
+        let options: Option<Vec<String>> = q
+            .options
+            .as_ref()
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let (stem_hash, full_hash) = questions::question_hashes(&q.stem, options.as_deref());
+        fresh_hashes.push(stem_hash);
+        fresh_hashes.push(full_hash);
+    }
+    state
+        .store
+        .record_seen_hashes(&user, &session.subject_id, seen_topic.as_deref(), &fresh_hashes)
         .await?;
 
     let created = state.store.create_questions(result.questions).await?;
@@ -418,9 +484,59 @@ async fn load_chunk_contexts(
             });
         }
     }
-    // Cap context size.
+    // Rotate the window so repeat quizzes on the same scope draw from different passages.
+    if out.len() > 12 {
+        let offset = (new_id().bytes().fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize)))
+            % out.len();
+        out.rotate_left(offset);
+    }
     out.truncate(12);
     Ok(out)
+}
+
+/// Up to two chunks from exercise sections so books' own problems can seed fresh questions.
+async fn load_exercise_chunks(
+    store: &Store,
+    subject_id: &str,
+    scope: &SessionScope,
+) -> Result<Vec<ChunkContext>, ApiError> {
+    use storage::SourceRepository;
+    let source_ids = if scope.source_ids.is_empty() {
+        store
+            .list_sources(Some(subject_id))
+            .await?
+            .into_iter()
+            .map(|s| s.id)
+            .collect()
+    } else {
+        scope.source_ids.clone()
+    };
+    let mut pool = Vec::new();
+    for source_id in source_ids {
+        let topics = store.list_topics(&source_id, false).await?;
+        for topic in topics.iter().filter(|t| t.role.as_str() == "exercises") {
+            for chunk in store.list_chunks(&source_id, Some(&topic.id)).await? {
+                if chunk.text.split_whitespace().count() < 8 {
+                    continue;
+                }
+                pool.push(ChunkContext {
+                    id: chunk.id,
+                    text: format!("{}{}", questions::EXERCISE_MARKER, chunk.text),
+                    topic_id: chunk.topic_id,
+                    source_id: chunk.source_id,
+                    is_core_topic: false,
+                });
+            }
+        }
+    }
+    if pool.is_empty() {
+        return Ok(pool);
+    }
+    let offset = new_id().bytes().fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize))
+        % pool.len();
+    pool.rotate_left(offset);
+    pool.truncate(2);
+    Ok(pool)
 }
 
 pub(crate) async fn load_generation_provider(
@@ -463,6 +579,23 @@ pub(crate) async fn load_chat_provider(
     let chat_model = config.chat_model.clone();
     let provider = build_provider(&config).map_err(|e| ApiError::Upstream(e.to_string()))?;
     Ok((provider, label, chat_model))
+}
+
+pub(crate) async fn load_real_web_search(
+    store: &Store,
+) -> Result<Option<Arc<dyn WebSearchProvider>>, ApiError> {
+    use storage::SettingRepository;
+    let Some(setting) = store.find_setting_by_key(SETTING_WEB_SEARCH_PROVIDER).await? else {
+        return Ok(None);
+    };
+    let Some(secret) = store.get_web_search_secret(&setting.value).await? else {
+        return Ok(None);
+    };
+    if secret.endpoint == "mock" || secret.endpoint.starts_with("mock://") {
+        return Ok(None);
+    }
+    let http = HttpWebSearchProvider::new(secret.endpoint, secret.api_key)?;
+    Ok(Some(Arc::new(http)))
 }
 
 async fn load_web_search(store: &Store) -> Result<Option<Arc<dyn WebSearchProvider>>, ApiError> {

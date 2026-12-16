@@ -418,6 +418,7 @@ impl SourceRepository for Store {
                 .parent_temp_index
                 .and_then(|parent| topic_ids.get(parent).cloned());
             let id = new_id();
+            let (user_id, version, deleted_at) = new_row_sync_fields();
             let active = topic::ActiveModel {
                 id: Set(id.clone()),
                 source_id: Set(source_id.to_owned()),
@@ -427,9 +428,11 @@ impl SourceRepository for Store {
                 is_core: Set(row.is_core),
                 role: Set(row.role.as_str().to_owned()),
                 include_in_study: Set(row.include_in_study),
+                user_id,
+                version,
+                deleted_at,
                 created_at: Set(stamp.clone()),
                 updated_at: Set(stamp.clone()),
-                ..Default::default()
             };
             let model = active.insert(&transaction).await.map_err(map_query)?;
             topic_ids.push(id);
@@ -444,6 +447,7 @@ impl SourceRepository for Store {
                 .cloned()
                 .ok_or(StorageError::Invalid("chunk topic index invalid"))?;
             let id = new_id();
+            let (user_id, version, deleted_at) = new_row_sync_fields();
             let active = chunk::ActiveModel {
                 id: Set(id.clone()),
                 source_id: Set(source_id.to_owned()),
@@ -452,9 +456,11 @@ impl SourceRepository for Store {
                 text: Set(row.text.clone()),
                 token_count: Set(row.token_count),
                 page_ref: Set(row.page_ref.clone()),
+                user_id,
+                version,
+                deleted_at,
                 created_at: Set(stamp.clone()),
                 updated_at: Set(stamp.clone()),
-                ..Default::default()
             };
             let model = active.insert(&transaction).await.map_err(map_query)?;
             transaction
