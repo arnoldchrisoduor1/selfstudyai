@@ -69,6 +69,45 @@ pub fn grade_from_ai_json(raw: &str, model_answer: Option<String>) -> Result<Gra
     })
 }
 
+/// Used when the model reply is missing or not a grade. Overlap with the model answer.
+pub fn grade_written_overlap(answer: &str, model_answer: Option<String>) -> GradeResult {
+    let model = model_answer.clone().unwrap_or_default();
+    let answer_terms = terms(answer);
+    let model_terms = terms(&model);
+    let score = if model_terms.is_empty() {
+        0.5
+    } else {
+        let hit = answer_terms.intersection(&model_terms).count();
+        (hit as f32 / model_terms.len() as f32).clamp(0.0, 1.0)
+    };
+    let verdict = if score >= 0.85 {
+        AttemptVerdict::Correct
+    } else if score >= 0.2 {
+        AttemptVerdict::Partial
+    } else {
+        AttemptVerdict::Incorrect
+    };
+    GradeResult {
+        score,
+        verdict,
+        feedback: AttemptFeedback {
+            corrections: Vec::new(),
+            additions: vec!["Graded from overlap with the model answer.".into()],
+            missing_points: Vec::new(),
+            model_answer: if model.is_empty() { None } else { Some(model) },
+        },
+        graded_by: GradedBy::Deterministic,
+        confidence: Some(0.4),
+    }
+}
+
+fn terms(text: &str) -> std::collections::BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 3)
+        .map(|word| word.to_ascii_lowercase())
+        .collect()
+}
+
 pub fn apply_manual_override(
     current_score: f32,
     current_verdict: &str,

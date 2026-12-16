@@ -167,6 +167,7 @@ pub fn routes() -> Router<AppState> {
             get(phase5_handlers::analytics_window),
         )
         .route("/analytics/study-time", get(phase5_handlers::study_time))
+        .route("/analytics/quizzes", get(phase5_handlers::quiz_insights))
         .route("/points/breakdown", get(phase5_handlers::points_breakdown))
         .route("/activity", get(phase5_handlers::activity))
         .route("/exports/analytics", get(phase5_handlers::analytics_export))

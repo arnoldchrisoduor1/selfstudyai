@@ -1394,6 +1394,7 @@ export interface TutorSessionSummary {
   id: string;
   subject_id: string;
   topic_id: string;
+  scope_topic_ids?: string[];
   /** Present on current API; older binaries may omit it. */
   topic_title?: string;
   run_id: string;
@@ -1409,7 +1410,11 @@ export function listTutorSessions(): Promise<TutorSessionSummary[]> {
   return apiGet("/tutor/sessions");
 }
 
-export function startTutorSession(input: { subject_id: string; topic_id?: string }): Promise<TutorSessionView> {
+export function startTutorSession(input: {
+  subject_id: string;
+  topic_id?: string;
+  topic_ids?: string[];
+}): Promise<TutorSessionView> {
   return apiSend("POST", "/tutor/sessions", input);
 }
 
@@ -2009,6 +2014,36 @@ export interface StudyTimeReport {
 export function getStudyTime(from: string, to: string): Promise<StudyTimeReport> {
   const params = new URLSearchParams({ from, to });
   return apiGet(`/analytics/study-time?${params.toString()}`);
+}
+
+export interface QuizSubjectInsight {
+  subject_id: string;
+  name: string;
+  answered: number;
+  accuracy: number;
+  early_accuracy: number | null;
+  late_accuracy: number | null;
+  delta_pts: number | null;
+  hard_and_correct: number;
+  band: "strong" | "stable" | "review" | "weak";
+}
+
+export interface QuizInsightsReport {
+  headline: string;
+  answered: number;
+  accuracy: number | null;
+  hard_and_correct: number;
+  slow_and_correct: number;
+  unsure_and_correct: number;
+  marked_hard_and_correct: number;
+  comebacks: number;
+  quiz_accuracy: number | null;
+  test_accuracy: number | null;
+  subjects: QuizSubjectInsight[];
+}
+
+export function getQuizInsights(): Promise<QuizInsightsReport> {
+  return apiGet("/analytics/quizzes");
 }
 
 export interface PointsBreakdown {

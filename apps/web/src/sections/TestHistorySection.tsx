@@ -21,16 +21,23 @@ import {
   getSyllabus,
   getUpcomingTest,
   listFlags,
+  listSources,
   listSubjects,
   listTests,
+  listTopics,
   startTest,
   type FinalTest,
   type QuestionSettings,
+  type Source,
   type Subject,
   type Syllabus,
   type TestDefaults,
+  type Topic,
   type UpcomingTest,
 } from "@/lib/api-client";
+import { MaterialPicker } from "@/components/MaterialPicker";
+import { QuizTopicScopePicker } from "@/components/QuizTopicScopePicker";
+import { SkillsFromTests } from "@/components/SkillsFromTests";
 import { basePath } from "@/lib/nav";
 
 const fieldClass =
@@ -98,6 +105,10 @@ export function TestHistorySection() {
   const [tests, setTests] = useState<FinalTest[]>([]);
   const [filterId, setFilterId] = useState("");
   const [subjectId, setSubjectId] = useState("");
+  const [sources, setSources] = useState<Source[]>([]);
+  const [sourceIds, setSourceIds] = useState<string[]>([]);
+  const [topics, setTopics] = useState<Topic[]>([]);
+  const [topicIds, setTopicIds] = useState<string[]>([]);
   const [count, setCount] = useState("35");
   const [minutes, setMinutes] = useState("120");
   const [kind, setKind] = useState("mcq");
@@ -167,6 +178,49 @@ export function TestHistorySection() {
   }, [filterId, status, push]);
 
   useEffect(() => {
+    if (!subjectId) return;
+    let live = true;
+    listSources(subjectId)
+      .then((rows) => {
+        if (!live) return;
+        setSources(rows);
+        setSourceIds(rows[0] ? [rows[0].id] : []);
+        setTopicIds([]);
+      })
+      .catch(() => {
+        if (live) {
+          setSources([]);
+          setSourceIds([]);
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [subjectId]);
+
+  useEffect(() => {
+    if (sourceIds.length === 0) {
+      setTopics([]);
+      setTopicIds([]);
+      return;
+    }
+    let live = true;
+    Promise.all(sourceIds.map((id) => listTopics(id, true)))
+      .then((groups) => {
+        if (!live) return;
+        const flat = groups.flat();
+        setTopics(flat);
+        setTopicIds((current) => current.filter((id) => flat.some((topic) => topic.id === id)));
+      })
+      .catch(() => {
+        if (live) setTopics([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [sourceIds]);
+
+  useEffect(() => {
     if (!subjectId || !useDefaults) return;
     getLearningSettings(subjectId)
       .then((resolved) => {
@@ -197,8 +251,8 @@ export function TestHistorySection() {
       const test = await createTest(
         {
           subject_id: subjectId,
-          source_ids: [],
-          topic_ids: [],
+          source_ids: sourceIds,
+          topic_ids: topicIds,
           question_count: Number(count) || defaults.question_count,
           time_limit_s: Number(minutes) ? Number(minutes) * 60 : null,
           kinds: { mcq_pct: mcq, written_pct: 100 - mcq },
@@ -284,6 +338,7 @@ export function TestHistorySection() {
           <p className="text-body-md text-text-muted">Timed practice exams built from your notes</p>
         </div>
       </header>
+      <SkillsFromTests tests={tests} />
 
       {featured ? (
         <Card className="relative overflow-hidden rounded-card border-0 p-lg shadow-md">
@@ -543,6 +598,27 @@ export function TestHistorySection() {
             />
           </div>
         </div>
+        <div className="flex flex-col gap-md">
+          <div className="flex flex-col gap-xs">
+            <p className="text-label-md font-semibold uppercase tracking-wide text-text-muted">1 · Materials</p>
+            <MaterialPicker
+              sources={sources.map((source) => ({ id: source.id, title: source.title }))}
+              selectedIds={sourceIds}
+              onChange={(ids) => {
+                setSourceIds(ids);
+                setUseDefaults(false);
+              }}
+            />
+          </div>
+          <div className="flex flex-col gap-xs">
+            <p className="text-label-md font-semibold uppercase tracking-wide text-text-muted">2 · Topics</p>
+            {topics.length === 0 ? (
+              <p className="text-body-sm text-text-muted">Select a material to choose topics from it.</p>
+            ) : (
+              <QuizTopicScopePicker topics={topics} selectedIds={topicIds} onSelectedIdsChange={setTopicIds} />
+            )}
+          </div>
+        </div>
         <div className="flex flex-col justify-between gap-md rounded-md bg-muted/60 p-md min-[1004px]:flex-row min-[1004px]:items-center">
           <div className="flex flex-col items-start gap-sm sm:flex-row sm:items-center">
             <span className="text-label-sm uppercase tracking-wide text-text-muted">Question mix:</span>
@@ -596,7 +672,7 @@ export function TestHistorySection() {
           <Button variant="quiet" data-testid="test-new-link" onClick={() => router.push(`${basePath}/tests/new/`)}>
             Full builder
           </Button>
-          <Button onClick={build} disabled={saving || !defaults || !cognitive}>
+          <Button onClick={build} disabled={saving || !defaults || !cognitive || sourceIds.length === 0}>
             <Icon name="build" size="sm" />
             {saving ? "Building…" : "Build test"}
           </Button>

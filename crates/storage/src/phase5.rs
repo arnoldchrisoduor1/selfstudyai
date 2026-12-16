@@ -291,6 +291,77 @@ impl Store {
             auto_reload_amount: amount,
         })
     }
+
+    pub async fn quiz_attempt_facts(&self) -> Result<Vec<QuizAttemptFact>, StorageError> {
+        let (clause, values) = tenant_clause();
+        let sql = format!(
+            "SELECT a.id AS attempt_id, a.question_id AS question_id, \
+             q.subject_id AS subject_id, s.name AS subject_name, \
+             a.score AS score, a.confidence AS confidence, a.time_taken_ms AS time_taken_ms, \
+             a.created_at AS created_at, a.test_id AS test_id, \
+             r.rating AS rating, c.difficulty AS difficulty \
+             FROM attempts a \
+             JOIN questions q ON q.id = a.question_id \
+             LEFT JOIN subjects s ON s.id = q.subject_id \
+             LEFT JOIN review_logs r ON r.attempt_id = a.id AND r.deleted_at IS NULL \
+             LEFT JOIN card_states c ON c.question_id = a.question_id \
+             WHERE a.deleted_at IS NULL AND q.deleted_at IS NULL AND a.{clause} \
+             ORDER BY a.created_at, a.id"
+        );
+        let rows = self
+            .db
+            .query_all(Statement::from_sql_and_values(
+                self.db.get_database_backend(),
+                sql,
+                values,
+            ))
+            .await
+            .map_err(map_query)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for row in rows {
+            let attempt_id: String = row.try_get("", "attempt_id").map_err(map_query)?;
+            if !seen.insert(attempt_id.clone()) {
+                continue;
+            }
+            let test_id: Option<String> = row.try_get("", "test_id").map_err(map_query)?;
+            out.push(QuizAttemptFact {
+                attempt_id,
+                question_id: row.try_get("", "question_id").map_err(map_query)?,
+                subject_id: row
+                    .try_get::<Option<String>>("", "subject_id")
+                    .map_err(map_query)?
+                    .unwrap_or_default(),
+                subject_name: row
+                    .try_get::<Option<String>>("", "subject_name")
+                    .map_err(map_query)?
+                    .unwrap_or_else(|| "Subject".into()),
+                score: row.try_get("", "score").map_err(map_query)?,
+                confidence: row.try_get("", "confidence").map_err(map_query)?,
+                time_taken_ms: row.try_get("", "time_taken_ms").map_err(map_query)?,
+                rating: row.try_get("", "rating").map_err(map_query)?,
+                difficulty: row.try_get("", "difficulty").map_err(map_query)?,
+                created_at: row.try_get("", "created_at").map_err(map_query)?,
+                in_test: test_id.is_some(),
+            });
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct QuizAttemptFact {
+    pub attempt_id: String,
+    pub question_id: String,
+    pub subject_id: String,
+    pub subject_name: String,
+    pub score: f64,
+    pub confidence: Option<f64>,
+    pub time_taken_ms: Option<i64>,
+    pub rating: Option<String>,
+    pub difficulty: Option<f64>,
+    pub created_at: String,
+    pub in_test: bool,
 }
 
 fn ledger_title_for_kind(kind: &str) -> String {

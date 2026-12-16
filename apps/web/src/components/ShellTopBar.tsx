@@ -127,6 +127,7 @@ export function ShellTopBar({ dueToday = null }: ShellTopBarProps) {
               {credits}
             </span>
           ) : null}
+          <div className="hidden md:block">
           <SyncStatusChip
             state={displayState}
             message={displayState === "error" ? message : null}
@@ -137,15 +138,30 @@ export function ShellTopBar({ dueToday = null }: ShellTopBarProps) {
             }}
             data-testid="header-sync"
           />
+          </div>
           {signedIn && me ? (
             <span
-              className="hidden max-w-sidebar truncate text-label-md text-foreground lg:inline"
+              className="inline-flex min-h-11 max-w-[10rem] items-center gap-xs rounded-full border border-border bg-surface px-sm"
               data-testid="header-user"
               title={me.user.email}
             >
-              {me.user.email}
+              <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-subtle text-label-sm font-semibold text-primary">
+                {(me.user.email[0] ?? "?").toUpperCase()}
+              </span>
+              <span className="hidden min-w-0 truncate text-label-md text-foreground md:inline">
+                {me.user.email.split("@")[0]}
+              </span>
             </span>
-          ) : null}
+          ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              data-testid="header-sign-in"
+              onClick={() => router.push(`${basePath}/settings/`)}
+            >
+              Sign in
+            </Button>
+          )}
           <Button
             data-testid="header-study-cta"
             disabled={startReviewBlocked}

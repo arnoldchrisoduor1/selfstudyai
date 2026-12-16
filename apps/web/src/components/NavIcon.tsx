@@ -8,6 +8,7 @@ const names: Record<string, string> = {
   study: "history_edu",
   tutor: "school",
   journal: "edit_note",
+  ideas: "lightbulb",
   saved: "bookmark",
   tests: "assignment_turned_in",
   analytics: "analytics",

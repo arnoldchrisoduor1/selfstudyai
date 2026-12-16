@@ -22,6 +22,7 @@ import {
   getDueQueue,
   getLearningSettings,
   getPointsBreakdown,
+  getQuizInsights,
   getRetention,
   getStudyTime,
   getSyllabus,
@@ -39,11 +40,13 @@ import {
   type FinalTest,
   type PointsBreakdown,
   type Question,
+  type QuizInsightsReport,
   type RetentionReport,
   type StudyTimeReport,
 } from "@/lib/api-client";
 import { setActiveSessionId } from "@/lib/active-session";
 import { basePath } from "@/lib/nav";
+import { QuizInsights } from "@/components/QuizInsights";
 
 type RangeId = "7" | "30" | "all" | "semester";
 
@@ -150,6 +153,7 @@ export function AnalyticsSection() {
   const { push } = useToast();
   const [range, setRange] = useState<RangeId>("30");
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [quizInsights, setQuizInsights] = useState<QuizInsightsReport | null>(null);
   const [activity, setActivity] = useState<DailyActivity[]>([]);
   const [target, setTarget] = useState<number | null>(null);
   const [subjects, setSubjects] = useState(0);
@@ -186,6 +190,20 @@ export function AnalyticsSection() {
         setStudyOn(false);
         setPointsOn(false);
       });
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    getQuizInsights()
+      .then((report) => {
+        if (live) setQuizInsights(report);
+      })
+      .catch(() => {
+        if (live) setQuizInsights(null);
+      });
+    return () => {
+      live = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -590,6 +608,8 @@ export function AnalyticsSection() {
           </div>
         </Card>
       </div>
+
+      <QuizInsights report={quizInsights} />
 
       <div className="grid min-w-0 grid-cols-1 items-start gap-md min-[795px]:grid-cols-12 [&>*]:min-w-0">
         <Card className="flex flex-col gap-md p-lg min-[795px]:col-span-8">

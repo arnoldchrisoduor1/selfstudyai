@@ -45,7 +45,7 @@ pub use outbox::OutboxRow;
 pub use phase2::{ImportRow, SourceStage};
 pub use phase3::{AttemptFact, GoldFact, ReviewFact, TopicFact};
 pub use phase4::InferenceModeRow;
-pub use phase5::{CreditPlanRow, SyncCursorRow};
+pub use phase5::{CreditPlanRow, QuizAttemptFact, SyncCursorRow};
 pub use seed::{LocalSeed, SeedCounts};
 pub use learning_repos::{
     ActivityIncrement, CardStateRepository, DailyActivityRepository, FinalTestRepository,

@@ -786,6 +786,119 @@ async fn tutor_empty_source_is_supplemented() {
     assert_eq!(session["current_chunk"]["provenance"], "supplemented");
 }
 
+#[tokio::test]
+async fn parent_topic_lesson_uses_child_passages_and_skips_exercises() {
+    let (app, state, _) = app().await;
+    enable(&state).await;
+    let subject = state
+        .store
+        .create_subject(study_core::NewSubject {
+            name: "Nested".into(),
+            description: None,
+            category: None,
+            level: None,
+            archived: false,
+        })
+        .await
+        .unwrap();
+    let source = state
+        .store
+        .create_source(NewSource {
+            subject_id: subject.id.clone(),
+            title: "Book".into(),
+            kind: "notes".into(),
+            file_name: "book.pdf".into(),
+            content_hash: "nested-book".into(),
+        })
+        .await
+        .unwrap();
+    let (topics, _) = state
+        .store
+        .replace_source_content(
+            &source.id,
+            &[
+                NewTopicRow {
+                    title: "Chapter".into(),
+                    parent_temp_index: None,
+                    position: 0,
+                    is_core: true,
+                    role: study_core::TopicRole::Core,
+                    include_in_study: true,
+                },
+                NewTopicRow {
+                    title: "Section".into(),
+                    parent_temp_index: Some(0),
+                    position: 0,
+                    is_core: true,
+                    role: study_core::TopicRole::Core,
+                    include_in_study: true,
+                },
+                NewTopicRow {
+                    title: "Exercises".into(),
+                    parent_temp_index: Some(0),
+                    position: 1,
+                    is_core: false,
+                    role: study_core::TopicRole::Exercises,
+                    include_in_study: true,
+                },
+            ],
+            &[
+                NewChunkRow {
+                    topic_temp_index: 1,
+                    position: 0,
+                    text: "Section fact about indexes and replication.".into(),
+                    token_count: 8,
+                    page_ref: None,
+                },
+                NewChunkRow {
+                    topic_temp_index: 2,
+                    position: 0,
+                    text: "Exercise drill that must stay out of the lesson.".into(),
+                    token_count: 8,
+                    page_ref: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    let (status, session) = send(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/tutor/sessions")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "subject_id": subject.id,
+                    "topic_ids": [topics[0].id, topics[1].id]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let text = session["current_chunk"]["text"].as_str().unwrap();
+    assert_eq!(session["current_chunk"]["provenance"], "from_source");
+    assert!(text.contains("Section fact about indexes"));
+    assert!(!text.contains("Exercise drill"));
+
+    let (list_status, listed) = send(
+        &app,
+        Request::builder()
+            .uri("/tutor/sessions")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(list_status, StatusCode::OK);
+    let scope = listed[0]["scope_topic_ids"].as_array().unwrap();
+    let ids: Vec<&str> = scope.iter().filter_map(|v| v.as_str()).collect();
+    assert!(ids.contains(&topics[0].id.as_str()));
+    assert!(ids.contains(&topics[1].id.as_str()));
+    assert!(!ids.iter().any(|id| *id == topics[2].id));
+}
+
 async fn act(app: &axum::Router, id: &str, action: &str, action_id: &str, step: u64) -> (StatusCode, Value) {
     send(
         app,

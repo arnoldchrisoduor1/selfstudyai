@@ -34,6 +34,10 @@ pub async fn study_time(
     ))
 }
 
+pub async fn quiz_insights(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(phase5::quiz_insights(&state).await?))
+}
+
 pub async fn points_breakdown(
     State(state): State<AppState>,
     Query(query): Query<RangeQuery>,

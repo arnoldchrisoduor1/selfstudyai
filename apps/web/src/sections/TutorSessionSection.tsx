@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/router";
 
 import { ActionBar } from "@self-study/ui/ActionBar";
@@ -21,6 +21,7 @@ import { Textarea } from "@self-study/ui/Textarea";
 import { useToast } from "@self-study/ui/useToast";
 import {
   ApiError,
+  getSyllabus,
   getTutorSession,
   listSources,
   listSubjects,
@@ -43,6 +44,8 @@ import {
   isExerciseTopic,
   isTutorLessonTopic,
   TutorTopicPicker,
+  type TutorTopicMastery,
+  type TutorTopicProgress,
 } from "@/components/TutorTopicPicker";
 import { SectionCompleteBanner, TutorCheckFeedback } from "@/components/TutorFeedback";
 import { TutorLearningPanels } from "@/components/TutorLearningPanels";
@@ -113,7 +116,10 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
   const [topicById, setTopicById] = useState<Map<string, Topic>>(() => new Map());
   const [sessions, setSessions] = useState<TutorSessionSummary[]>([]);
   const [subjectId, setSubjectId] = useState("");
-  const [topicId, setTopicId] = useState("");
+  const [selectedTopicIds, setSelectedTopicIds] = useState<string[]>([]);
+  const [masteryByTopicId, setMasteryByTopicId] = useState<Map<string, TutorTopicMastery>>(
+    () => new Map(),
+  );
   const [session, setSession] = useState<TutorSessionView | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("The tutor did not respond.");
@@ -171,7 +177,7 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
   const loadPicker = useCallback(async () => {
     const [subjectRows, sessionRows] = await Promise.all([listSubjects(), listTutorSessions()]);
     setSubjects(subjectRows);
-    setSessions(sessionRows.filter((row) => !row.ended_at));
+    setSessions(sessionRows);
     const first = subjectRows[0]?.id ?? "";
     setSubjectId((current) => current || first);
   }, []);
@@ -211,7 +217,7 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
       setSubjectId(fromSubject);
     }
     if (fromTopic) {
-      setTopicId(fromTopic);
+      setSelectedTopicIds([fromTopic]);
     }
   }, [router.isReady, router.query.subject_id, router.query.topic_id, sessionId, subjects]);
 
@@ -219,27 +225,38 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
     if (!subjectId) {
       setTopics([]);
       setTopicById(new Map());
+      setMasteryByTopicId(new Map());
       return;
     }
     let live = true;
     listSources(subjectId)
       .then(async (sources) => {
-        // Full tree for resume titles (old API may omit topic_title); study-only for picker.
-        const groups = await Promise.all(sources.map((source) => listTopics(source.id, false)));
+        const [groups, syllabus] = await Promise.all([
+          Promise.all(sources.map((source) => listTopics(source.id, false))),
+          getSyllabus(subjectId).catch(() => null),
+        ]);
         if (!live) return;
         const flat = groups.flat();
         const byId = new Map(flat.map((topic) => [topic.id, topic]));
         setTopicById(byId);
-        const lessons = flat.filter(isTutorLessonTopic);
         setTopics(flat);
-        setTopicId((current) =>
-          lessons.some((topic) => topic.id === current) ? current : lessons[0]?.id ?? "",
-        );
+        const mastery = new Map<string, TutorTopicMastery>();
+        syllabus?.modules.forEach((module) => {
+          mastery.set(module.id, {
+            card_count: module.card_count,
+            mastery_pct: module.mastery_pct,
+            status: module.status,
+          });
+        });
+        setMasteryByTopicId(mastery);
+        const lessonIds = new Set(flat.filter(isTutorLessonTopic).map((topic) => topic.id));
+        setSelectedTopicIds((current) => current.filter((id) => lessonIds.has(id)));
       })
       .catch(() => {
         if (live) {
           setTopics([]);
           setTopicById(new Map());
+          setMasteryByTopicId(new Map());
         }
       });
     return () => {
@@ -311,6 +328,22 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
     }
   }
 
+  const progressByTopicId = useMemo(() => {
+    const map = new Map<string, TutorTopicProgress>();
+    for (const row of sessions) {
+      if (subjectId && row.subject_id !== subjectId) continue;
+      const total = row.outline_total ?? 0;
+      if (total <= 0) continue;
+      const step = row.ended_at ? total : Math.min(row.outline_step ?? 0, total);
+      const ids = row.scope_topic_ids?.length ? row.scope_topic_ids : [row.topic_id];
+      for (const id of ids) {
+        const prev = map.get(id);
+        if (!prev || step / total > prev.step / prev.total) map.set(id, { step, total });
+      }
+    }
+    return map;
+  }, [sessions, subjectId]);
+
   if (status === "loading") {
     return (
       <div data-testid="tutor-loading">
@@ -321,7 +354,9 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
   if (status === "error") {
     return <ErrorState title="Tutor unavailable" message={error} onRetry={() => router.reload()} />;
   }
-  const openSessions = sessions.filter((row) => row.subject_id === subjectId || !subjectId);
+  const openSessions = sessions.filter(
+    (row) => !row.ended_at && (row.subject_id === subjectId || !subjectId),
+  );
   const lessonTopics = topics.filter(isTutorLessonTopic);
   const challengeTopics = topics.filter(isExerciseTopic);
 
@@ -340,7 +375,7 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
         <PageHeader
           title="Tutor"
           eyebrow="Learn"
-          description="Pick a topic and the tutor walks you through it step by step, with a short check after each part."
+          description="Pick one or more topics. A chapter includes its sections. The tutor walks that material step by step."
         />
         <Card className="flex flex-col gap-md">
           <p className="text-label-md font-semibold uppercase tracking-wide text-text-muted">1 · Choose a subject</p>
@@ -363,16 +398,28 @@ export function TutorSessionSection({ sessionId }: { sessionId: string }) {
             />
           ) : (
             <>
-              <p className="text-label-md font-semibold uppercase tracking-wide text-text-muted">2 · Choose a topic</p>
-              <TutorTopicPicker topics={topics} value={topicId} onChange={setTopicId} />
+              <p className="text-label-md font-semibold uppercase tracking-wide text-text-muted">2 · Choose topics</p>
+              <TutorTopicPicker
+                topics={topics}
+                selectedIds={selectedTopicIds}
+                onSelectedIdsChange={setSelectedTopicIds}
+                masteryByTopicId={masteryByTopicId}
+                progressByTopicId={progressByTopicId}
+              />
             </>
           )}
           <ActionBar>
             <Button
-              disabled={!topicId || busy}
+              disabled={selectedTopicIds.length === 0 || busy}
               data-testid="tutor-start"
               onClick={() =>
-                run(() => startTutorSession({ subject_id: subjectId, topic_id: topicId }))
+                run(() =>
+                  startTutorSession({
+                    subject_id: subjectId,
+                    topic_id: selectedTopicIds[0],
+                    topic_ids: selectedTopicIds,
+                  }),
+                )
               }
             >
               <Icon name="play_arrow" size="sm" />

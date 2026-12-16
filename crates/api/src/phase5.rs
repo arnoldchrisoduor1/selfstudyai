@@ -1007,6 +1007,198 @@ pub async fn analytics_export(
     Ok(("analytics.json".into(), body))
 }
 
+const HARD_CARD: f64 = 7.0;
+const SLOW_MS: i64 = 25_000;
+const CORRECT: f64 = 0.99;
+
+pub async fn quiz_insights(state: &AppState) -> Result<Value, ApiError> {
+    let facts = state.store.quiz_attempt_facts().await?;
+    let mut by_subject: HashMap<String, SubjectBucket> = HashMap::new();
+    let mut seen_miss: HashSet<String> = HashSet::new();
+    let mut comeback_ids: HashSet<String> = HashSet::new();
+    let mut hard_and_correct = 0u32;
+    let mut slow_and_correct = 0u32;
+    let mut unsure_and_correct = 0u32;
+    let mut marked_hard_and_correct = 0u32;
+    let mut quiz_sum = 0.0f64;
+    let mut quiz_n = 0u32;
+    let mut test_sum = 0.0f64;
+    let mut test_n = 0u32;
+
+    for fact in &facts {
+        let correct = fact.score >= CORRECT;
+        if fact.in_test {
+            test_sum += fact.score;
+            test_n += 1;
+        } else {
+            quiz_sum += fact.score;
+            quiz_n += 1;
+        }
+        if seen_miss.contains(&fact.question_id) && correct {
+            comeback_ids.insert(fact.question_id.clone());
+        }
+        if !correct {
+            seen_miss.insert(fact.question_id.clone());
+        }
+        let hard_card = fact.difficulty.is_some_and(|value| value >= HARD_CARD) && correct;
+        let slow = fact.time_taken_ms.is_some_and(|value| value >= SLOW_MS) && correct;
+        let unsure = fact.confidence.is_some_and(|value| value < 0.55) && correct;
+        let marked = fact
+            .rating
+            .as_deref()
+            .is_some_and(|rating| rating == "hard" || rating == "again")
+            && correct;
+        if hard_card {
+            hard_and_correct += 1;
+        }
+        if slow {
+            slow_and_correct += 1;
+        }
+        if unsure {
+            unsure_and_correct += 1;
+        }
+        if marked {
+            marked_hard_and_correct += 1;
+        }
+        let bucket = by_subject.entry(fact.subject_id.clone()).or_insert_with(|| SubjectBucket {
+            name: fact.subject_name.clone(),
+            scores: Vec::new(),
+            hard_and_correct: 0,
+        });
+        if bucket.name == "Subject" && fact.subject_name != "Subject" {
+            bucket.name = fact.subject_name.clone();
+        }
+        bucket.scores.push(fact.score);
+        if hard_card {
+            bucket.hard_and_correct += 1;
+        }
+    }
+
+    let answered = facts.len() as u32;
+    let accuracy = if answered == 0 {
+        None
+    } else {
+        Some(facts.iter().map(|fact| fact.score).sum::<f64>() / answered as f64)
+    };
+    let mut subjects: Vec<Value> = by_subject
+        .into_iter()
+        .map(|(subject_id, bucket)| {
+            let n = bucket.scores.len();
+            let mean = bucket.scores.iter().sum::<f64>() / n as f64;
+            let (early, late, delta) = if n >= 4 {
+                let mid = n / 2;
+                let early = bucket.scores[..mid].iter().sum::<f64>() / mid as f64;
+                let late_n = n - mid;
+                let late = bucket.scores[mid..].iter().sum::<f64>() / late_n as f64;
+                (Some(early), Some(late), Some((late - early) * 100.0))
+            } else {
+                (None, None, None)
+            };
+            json!({
+                "subject_id": subject_id,
+                "name": bucket.name,
+                "answered": n,
+                "accuracy": mean,
+                "early_accuracy": early,
+                "late_accuracy": late,
+                "delta_pts": delta,
+                "hard_and_correct": bucket.hard_and_correct,
+                "band": mastery_band(mean),
+            })
+        })
+        .collect();
+    subjects.sort_by(|left, right| {
+        let ln = left.get("answered").and_then(|value| value.as_u64()).unwrap_or(0);
+        let rn = right.get("answered").and_then(|value| value.as_u64()).unwrap_or(0);
+        rn.cmp(&ln)
+    });
+    subjects.truncate(12);
+
+    let best = subjects.iter().filter_map(|row| {
+        let delta = row.get("delta_pts").and_then(|value| value.as_f64())?;
+        let name = row.get("name").and_then(|value| value.as_str())?;
+        Some((name.to_owned(), delta))
+    }).max_by(|left, right| left.1.partial_cmp(&right.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    Ok(json!({
+        "headline": quiz_headline(answered, hard_and_correct, comeback_ids.len() as u32, best.as_ref()),
+        "answered": answered,
+        "accuracy": accuracy,
+        "hard_and_correct": hard_and_correct,
+        "slow_and_correct": slow_and_correct,
+        "unsure_and_correct": unsure_and_correct,
+        "marked_hard_and_correct": marked_hard_and_correct,
+        "comebacks": comeback_ids.len(),
+        "quiz_accuracy": ratio(quiz_sum, quiz_n),
+        "test_accuracy": ratio(test_sum, test_n),
+        "subjects": subjects,
+    }))
+}
+
+struct SubjectBucket {
+    name: String,
+    scores: Vec<f64>,
+    hard_and_correct: u32,
+}
+
+fn ratio(sum: f64, n: u32) -> Option<f64> {
+    if n == 0 {
+        None
+    } else {
+        Some(sum / n as f64)
+    }
+}
+
+fn mastery_band(accuracy: f64) -> &'static str {
+    if accuracy >= 0.85 {
+        "strong"
+    } else if accuracy >= 0.7 {
+        "stable"
+    } else if accuracy >= 0.5 {
+        "review"
+    } else {
+        "weak"
+    }
+}
+
+fn quiz_headline(
+    answered: u32,
+    hard_and_correct: u32,
+    comebacks: u32,
+    best: Option<&(String, f64)>,
+) -> String {
+    if answered == 0 {
+        return "Finish a quiz and this reads your attempts: hard cards you still got, slow corrects, and which subject moved.".into();
+    }
+    let mut parts = Vec::new();
+    if hard_and_correct > 0 {
+        parts.push(format!(
+            "{hard_and_correct} correct answers were on cards the scheduler already ranks as hard"
+        ));
+    }
+    if comebacks > 0 {
+        parts.push(format!(
+            "{comebacks} questions you missed once, you later got right"
+        ));
+    }
+    if let Some((name, delta)) = best {
+        if *delta >= 5.0 {
+            parts.push(format!(
+                "{name} is up {delta:.0} points from your early answers to your latest"
+            ));
+        } else if *delta <= -5.0 {
+            parts.push(format!(
+                "{name} is down {:.0} points from your early answers to your latest",
+                delta.abs()
+            ));
+        }
+    }
+    if parts.is_empty() {
+        return format!("{answered} answers in. Keep going and the hard-card and subject trends show up.");
+    }
+    format!("{}.", parts.join(". "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

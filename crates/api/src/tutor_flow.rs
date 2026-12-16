@@ -15,7 +15,7 @@ use storage::{
 };
 use study_core::{
     new_id, tutor, CognitiveLevel, CognitiveMix, GroundingMode, NewQuestion, Question,
-    QuestionKind, ATTEMPT_SOURCE_TUTOR, PROMPT_VERSION,
+    QuestionKind, Topic, TopicRole, ATTEMPT_SOURCE_TUTOR, PROMPT_VERSION,
 };
 use study_core::tutor::{TutorAction, TutorEffect, TutorPhase, TutorProvenance, TutorSessionState};
 
@@ -36,6 +36,8 @@ const TUTOR_CLOZE_PROMPT_VERSION: &str = "tutor-check-cloze";
 pub struct StartTutorBody {
     pub subject_id: String,
     pub topic_id: Option<String>,
+    #[serde(default)]
+    pub topic_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,13 +75,26 @@ pub async fn start(
         .get_subject(&body.subject_id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let topic_id = match body.topic_id {
-        Some(id) => id,
-        None => weak_or_first_topic(state, &subject.id, &user).await?,
+    let requested = if !body.topic_ids.is_empty() {
+        body.topic_ids
+    } else if let Some(id) = body.topic_id {
+        vec![id]
+    } else {
+        vec![weak_or_first_topic(state, &subject.id, &user).await?]
     };
-    ensure_topic_subject(state, &subject.id, &topic_id).await?;
+    let mut roots = Vec::new();
+    let mut seen_roots = std::collections::HashSet::new();
+    for id in requested {
+        if seen_roots.insert(id.clone()) {
+            ensure_topic_subject(state, &subject.id, &id).await?;
+            roots.push(id);
+        }
+    }
+    let topic_id = roots[0].clone();
+    let catalog = subject_topics(state, &subject.id).await?;
+    let expanded = expand_lesson_topics(&catalog, &roots);
     let mode = model_mode(state).await;
-    let passages = passages_for_topic(state, &subject.id, &topic_id).await?;
+    let passages = passages_for_topics(state, &subject.id, &expanded).await?;
     let outline_bits = build_outline(&passages);
     let run_id = new_id();
     let outline: Vec<tutor::OutlineChunk> = outline_bits
@@ -96,6 +111,7 @@ pub async fn start(
     let needs = prior.as_ref().map(|r| r.needs_review).unwrap_or(false);
     let mut session_state = tutor::new_session(run_id.clone(), outline, state.clock.as_ref(), needs);
     session_state.model_mode = mode.clone();
+    session_state.scope_topic_ids = expanded;
     let row = state
         .store
         .insert_tutor_session(storage::NewTutorSession {
@@ -154,8 +170,9 @@ pub async fn list_sessions(
             .await?
             .map(|t| t.title)
             .unwrap_or_else(|| "Topic".into());
-        let (outline_step, outline_total) = parse_state(&row)
-            .ok()
+        let parsed = parse_state(&row).ok();
+        let (outline_step, outline_total) = parsed
+            .as_ref()
             .map(|m| {
                 (
                     m.run.current_outline_index.saturating_add(1),
@@ -163,10 +180,15 @@ pub async fn list_sessions(
                 )
             })
             .unwrap_or((1, 1));
+        let scope_topic_ids = parsed
+            .map(|m| m.scope_topic_ids)
+            .filter(|ids| !ids.is_empty())
+            .unwrap_or_else(|| vec![row.topic_id.clone()]);
         out.push(json!({
             "id": row.id,
             "subject_id": row.subject_id,
             "topic_id": row.topic_id,
+            "scope_topic_ids": scope_topic_ids,
             "topic_title": topic_title,
             "run_id": row.run_id,
             "step": row.step,
@@ -404,7 +426,14 @@ pub async fn restart(
         return view(state, &row, true).await;
     }
     let resolved = get_resolved_settings(state, Some(&row.subject_id)).await?;
-    let passages = passages_for_topic(state, &row.subject_id, &row.topic_id).await?;
+    let roots = if machine.scope_topic_ids.is_empty() {
+        vec![row.topic_id.clone()]
+    } else {
+        machine.scope_topic_ids.clone()
+    };
+    let catalog = subject_topics(state, &row.subject_id).await?;
+    let expanded = expand_lesson_topics(&catalog, &roots);
+    let passages = passages_for_topics(state, &row.subject_id, &expanded).await?;
     let outline_bits = build_outline(&passages);
     let outline: Vec<tutor::OutlineChunk> = outline_bits
         .iter()
@@ -426,6 +455,7 @@ pub async fn restart(
         resolved.settings.rating_thresholds.again_below,
     )
     .map_err(|_| ApiError::Conflict)?;
+    next.scope_topic_ids = expanded;
     for bit in &outline_bits {
         state
             .store
@@ -1572,17 +1602,96 @@ async fn pending_public(
     })))
 }
 
-async fn passages_for_topic(
+async fn subject_topics(state: &AppState, subject_id: &str) -> Result<Vec<Topic>, ApiError> {
+    let sources = state.store.list_sources(Some(subject_id)).await?;
+    let mut topics = Vec::new();
+    for source in sources {
+        topics.extend(state.store.list_topics(&source.id, false).await?);
+    }
+    Ok(topics)
+}
+
+fn is_lesson_topic(topic: &Topic) -> bool {
+    topic.include_in_study
+        && !matches!(
+            topic.role,
+            TopicRole::Front | TopicRole::Back | TopicRole::Solutions | TopicRole::Exercises
+        )
+}
+
+/// Selected topics plus nested lesson topics. Exercise and front-matter nodes stay out.
+pub(crate) fn expand_lesson_topics(topics: &[Topic], roots: &[String]) -> Vec<String> {
+    use std::collections::{HashMap, HashSet};
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, topic) in topics.iter().enumerate() {
+        index.insert(topic.id.as_str(), i);
+        if let Some(parent) = topic.parent_id.as_deref() {
+            children.entry(parent).or_default().push(i);
+        }
+    }
+    for kids in children.values_mut() {
+        kids.sort_by(|&a, &b| {
+            topics[a]
+                .position
+                .cmp(&topics[b].position)
+                .then(topics[a].title.cmp(&topics[b].title))
+                .then(topics[a].id.cmp(&topics[b].id))
+        });
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    fn walk(
+        id: &str,
+        topics: &[Topic],
+        index: &HashMap<&str, usize>,
+        children: &HashMap<&str, Vec<usize>>,
+        out: &mut Vec<String>,
+        seen: &mut HashSet<String>,
+    ) {
+        if !seen.insert(id.to_owned()) {
+            return;
+        }
+        let Some(&i) = index.get(id) else {
+            return;
+        };
+        let topic = &topics[i];
+        let lesson = is_lesson_topic(topic);
+        if lesson {
+            out.push(topic.id.clone());
+        }
+        if !lesson && !matches!(topic.role, TopicRole::Core | TopicRole::Appendix) {
+            return;
+        }
+        if let Some(kids) = children.get(id) {
+            for kid in kids {
+                let child_id = topics[*kid].id.clone();
+                walk(&child_id, topics, index, children, out, seen);
+            }
+        }
+    }
+    for root in roots {
+        walk(root, topics, &index, &children, &mut out, &mut seen);
+    }
+    out
+}
+
+async fn passages_for_topics(
     state: &AppState,
     subject_id: &str,
-    topic_id: &str,
+    topic_ids: &[String],
 ) -> Result<Vec<(String, String)>, ApiError> {
     let sources = state.store.list_sources(Some(subject_id)).await?;
     let mut out = Vec::new();
-    for source in sources {
-        let chunks = state.store.list_chunks(&source.id, Some(topic_id)).await?;
-        for chunk in chunks {
-            out.push((chunk.id, chunk.text));
+    let mut seen = std::collections::HashSet::new();
+    for topic_id in topic_ids {
+        for source in &sources {
+            let chunks = state.store.list_chunks(&source.id, Some(topic_id)).await?;
+            for chunk in chunks {
+                if seen.insert(chunk.id.clone()) {
+                    out.push((chunk.id, chunk.text));
+                }
+            }
         }
     }
     Ok(out)

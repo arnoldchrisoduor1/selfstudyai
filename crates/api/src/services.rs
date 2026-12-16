@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use ai::{build_provider, ChatMessage, CloudProvider, Provider};
 use questions::{
-    generate_burst, grade_from_ai_json, grade_mcq, grading_system_prompt, grading_user_prompt,
-    strip_answer_fields, ChunkContext, GenerateRequest, HttpWebSearchProvider,
+    generate_burst, grade_from_ai_json, grade_mcq, grade_written_overlap, grading_system_prompt,
+    grading_user_prompt, strip_answer_fields, ChunkContext, GenerateRequest, HttpWebSearchProvider,
     MockWebSearchProvider, WebSearchProvider,
 };
 use serde::Serialize;
@@ -664,38 +664,7 @@ pub async fn submit_answer(
             let answer = answer_text
                 .as_deref()
                 .ok_or(ApiError::Invalid("answer_text required"))?;
-            let source_text = citation_source_text(&state.store, &question).await?;
-            let (provider, provider_label, chat_model) = load_chat_provider(state).await?;
-            let messages = [
-                ChatMessage {
-                    role: "system".into(),
-                    content: grading_system_prompt(),
-                },
-                ChatMessage {
-                    role: "user".into(),
-                    content: grading_user_prompt(
-                        &question.stem,
-                        question.model_answer.as_deref().unwrap_or(""),
-                        answer,
-                        &source_text,
-                    ),
-                },
-            ];
-            let raw = provider
-                .chat(&messages)
-                .await
-                .map_err(|e| ApiError::Upstream(e.to_string()))?;
-            let _ = state
-                .store
-                .create_usage_event(NewUsageEvent {
-                    provider: provider_label,
-                    model: chat_model,
-                    kind: "grading".into(),
-                    tokens_in: 0,
-                    tokens_out: 0,
-                })
-                .await?;
-            grade_from_ai_json(&raw, question.model_answer.clone())?
+            grade_written(state, &question, answer).await
         }
     };
 
@@ -746,6 +715,60 @@ pub async fn submit_answer(
         question,
         low_confidence,
     })
+}
+
+pub(crate) async fn grade_written(state: &AppState, question: &Question, answer: &str) -> questions::GradeResult {
+    let source_text = match citation_source_text(&state.store, question).await {
+        Ok(text) => text,
+        Err(err) => {
+            tracing::warn!(error = ?err, "written grade skipped source text");
+            String::new()
+        }
+    };
+    let loaded = load_chat_provider(state).await;
+    let Ok((provider, provider_label, chat_model)) = loaded else {
+        tracing::warn!("written grade has no provider");
+        return grade_written_overlap(answer, question.model_answer.clone());
+    };
+    let messages = [
+        ChatMessage {
+            role: "system".into(),
+            content: grading_system_prompt(),
+        },
+        ChatMessage {
+            role: "user".into(),
+            content: grading_user_prompt(
+                &question.stem,
+                question.model_answer.as_deref().unwrap_or(""),
+                answer,
+                &source_text,
+            ),
+        },
+    ];
+    let raw = match provider.chat(&messages).await {
+        Ok(raw) => raw,
+        Err(err) => {
+            tracing::warn!(error = %err, "written grade model failed");
+            return grade_written_overlap(answer, question.model_answer.clone());
+        }
+    };
+    let _ = state
+        .store
+        .create_usage_event(NewUsageEvent {
+            provider: provider_label,
+            model: chat_model,
+            kind: "grading".into(),
+            tokens_in: 0,
+            tokens_out: 0,
+        })
+        .await;
+    match grade_from_ai_json(&raw, question.model_answer.clone()) {
+        Ok(grade) => grade,
+        Err(err) => {
+            tracing::warn!(error = ?err, "written grade json rejected");
+            grade_written_overlap(answer, question.model_answer.clone())
+        }
+    }
 }
 
 pub(crate) async fn citation_source_text(store: &Store, question: &Question) -> Result<String, ApiError> {

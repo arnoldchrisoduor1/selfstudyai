@@ -118,6 +118,7 @@ use crate::openapi_schemas::*;
     tests_cards_from_mistakes,
     analytics_window,
     analytics_study_time,
+    analytics_quizzes,
     points_breakdown,
     activity_list,
     exports_analytics,
@@ -464,6 +465,9 @@ pub fn analytics_window() {}
 
 #[utoipa::path(get, path = "/analytics/study-time", operation_id = "analytics_study_time", params(("from" = Option<String>, Query, description = "Start date"), ("to" = Option<String>, Query, description = "End date")), responses((status = 200, description = "Flag study_time."), (status = 400, body = ApiErrorBody), (status = 404, body = ApiErrorBody)))]
 pub fn analytics_study_time() {}
+
+#[utoipa::path(get, path = "/analytics/quizzes", operation_id = "analytics_quizzes", responses((status = 200, description = "Quiz attempt read: hard cards cleared, subject movement, comebacks.")))]
+pub fn analytics_quizzes() {}
 
 #[utoipa::path(get, path = "/points/breakdown", operation_id = "points_breakdown", params(("from" = Option<String>, Query, description = "Start date"), ("to" = Option<String>, Query, description = "End date")), responses((status = 200, description = "Flag points_breakdown."), (status = 400, body = ApiErrorBody), (status = 404, body = ApiErrorBody)))]
 pub fn points_breakdown() {}

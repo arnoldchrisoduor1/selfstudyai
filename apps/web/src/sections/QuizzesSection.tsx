@@ -42,11 +42,10 @@ import {
   type UpcomingTest,
 } from "@/lib/api-client";
 import { QuizTopicScopePicker } from "@/components/QuizTopicScopePicker";
+import { MaterialPicker } from "@/components/MaterialPicker";
 import { setActiveSessionId } from "@/lib/active-session";
 import { basePath } from "@/lib/nav";
 
-const fieldClass =
-  "[&_label]:gap-xs [&_label>span]:text-label-sm [&_label>span]:uppercase [&_label>span]:tracking-wide [&_label>span]:text-text-muted [&_select]:min-h-11 [&_select]:bg-muted [&_select]:py-2 [&_select]:text-label-md";
 const mixClass = "[&>span]:sr-only [&_button]:min-h-11 [&_button]:px-sm [&_button]:py-1 [&_button]:text-label-sm";
 
 function minutesFor(count: number): number {
@@ -89,7 +88,7 @@ export function QuizzesSection() {
   const [topicsBySubject, setTopicsBySubject] = useState<Record<string, string[]>>({});
   const [goldCount, setGoldCount] = useState<number | null>(null);
   const [subjectId, setSubjectId] = useState("");
-  const [sourceId, setSourceId] = useState("");
+  const [sourceIds, setSourceIds] = useState<string[]>([]);
   const [grounding, setGrounding] = useState("notes");
   const [countChoice, setCountChoice] = useState("10");
   const [customCount, setCustomCount] = useState("15");
@@ -183,6 +182,18 @@ export function QuizzesSection() {
   );
 
   useEffect(() => {
+    setSourceIds((current) => {
+      const allowed = new Set(subjectSources.map((source) => source.id));
+      const kept = current.filter((id) => allowed.has(id)).slice(0, 2);
+      if (kept.length > 0) {
+        if (kept.length === current.length && kept.every((id, index) => id === current[index])) return current;
+        return kept;
+      }
+      return subjectSources[0] ? [subjectSources[0].id] : [];
+    });
+  }, [subjectSources]);
+
+  useEffect(() => {
     if (!subjectId) {
       setScopeTopics([]);
       setSelectedTopicIds([]);
@@ -192,11 +203,7 @@ export function QuizzesSection() {
     }
     setSelectedTopicIds([]);
     let live = true;
-    const scopedSources = subjectSources.length
-      ? sourceId
-        ? subjectSources.filter((source) => source.id === sourceId)
-        : subjectSources
-      : [];
+    const scopedSources = subjectSources.filter((source) => sourceIds.includes(source.id));
     Promise.all([
       scopedSources.length
         ? Promise.all(scopedSources.map((source) => listTopics(source.id))).then((groups) => groups.flat())
@@ -242,7 +249,7 @@ export function QuizzesSection() {
     return () => {
       live = false;
     };
-  }, [subjectId, sourceId, subjectSources, router.query.topic_id, router.query.topic_ids]);
+  }, [subjectId, sourceIds, subjectSources, router.query.topic_id, router.query.topic_ids]);
 
   const bankCountByTopicId = useMemo(() => {
     const counts = new Map<string, number>();
@@ -356,7 +363,7 @@ export function QuizzesSection() {
 
   async function start(next: {
     subjectId: string;
-    sourceId?: string;
+    sourceIds?: string[];
     mode: string;
     burst: number;
     topicIds?: string[];
@@ -371,7 +378,7 @@ export function QuizzesSection() {
       const session = await createSession({
         subject_id: next.subjectId,
         scope: {
-          source_ids: next.sourceId ? [next.sourceId] : [],
+          source_ids: next.sourceIds ?? sourceIds,
           topic_ids: next.topicIds ?? selectedTopicIds,
         },
         grounding_mode: grounding,
@@ -427,7 +434,7 @@ export function QuizzesSection() {
           </p>
         </div>
         <div className="grid w-full grid-cols-1 gap-sm sm:grid-cols-2 lg:w-auto">
-          <Card className="flex min-w-0 items-center gap-sm p-sm lg:min-w-60">
+          <Card className="flex min-w-0 flex-wrap items-center gap-sm p-sm lg:min-w-60">
             <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-status-review-bg text-status-review">
               <Icon name="star" size="sm" />
             </span>
@@ -441,7 +448,7 @@ export function QuizzesSection() {
               <p className="text-label-md text-text-muted">Key questions mastered</p>
             </div>
           </Card>
-          <Card className="flex min-w-0 items-center gap-sm p-sm lg:min-w-60">
+          <Card className="flex min-w-0 flex-wrap items-center gap-sm p-sm lg:min-w-60">
             <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary-subtle text-primary">
               <Icon name="analytics" size="sm" />
             </span>
@@ -510,30 +517,22 @@ export function QuizzesSection() {
         </div>
         <div className="grid grid-cols-1 gap-md lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
           <div className="flex flex-col gap-md">
-            <div className="grid grid-cols-1 gap-md sm:grid-cols-2">
-              <div className={fieldClass}>
-                <Select
-                  label="Subject"
-                  value={subjectId}
-                  onChange={(event) => {
-                    setSubjectId(event.target.value);
-                    setSourceId("");
-                  }}
-                  options={subjects.map((subject) => ({ value: subject.id, label: subject.name }))}
+            <div className="flex flex-col gap-md">
+              <Select
+                label="Subject"
+                value={subjectId}
+                onChange={(event) => setSubjectId(event.target.value)}
+                options={subjects.map((subject) => ({ value: subject.id, label: subject.name }))}
+              />
+              <div className="flex flex-col gap-xs">
+                <p className="text-label-md font-semibold uppercase tracking-wide text-text-muted">1 · Materials</p>
+                <MaterialPicker
+                  sources={subjectSources.map((source) => ({ id: source.id, title: source.title }))}
+                  selectedIds={sourceIds}
+                  onChange={setSourceIds}
                 />
               </div>
-              <div className={fieldClass}>
-                <Select
-                  label="Material"
-                  value={sourceId}
-                  onChange={(event) => setSourceId(event.target.value)}
-                  options={[
-                    { value: "", label: "All sources" },
-                    ...subjectSources.map((source) => ({ value: source.id, label: source.title })),
-                  ]}
-                />
-              </div>
-            </div>
+              <p className="text-label-md font-semibold uppercase tracking-wide text-text-muted">2 · Topics</p>
             <SegmentedControl
               label="Questions from"
               value={grounding}
@@ -551,6 +550,7 @@ export function QuizzesSection() {
               bankCountByTopicId={bankCountByTopicId}
               data-testid="quiz-topic-scope"
             />
+            </div>
           </div>
           <Card className="flex h-fit flex-col gap-sm border-border bg-muted/20 p-md">
             <h3 className="font-heading text-label-md font-semibold uppercase tracking-wide text-text-muted">
@@ -662,11 +662,11 @@ export function QuizzesSection() {
           </span>
           <div className="flex flex-wrap items-center gap-sm">
             <Button
-              disabled={starting}
+              disabled={starting || sourceIds.length === 0}
               onClick={() =>
                 start({
                   subjectId,
-                  sourceId,
+                  sourceIds,
                   mode: focus === "due" ? "review_due" : "practice",
                   burst,
                 })

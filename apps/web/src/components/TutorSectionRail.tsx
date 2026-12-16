@@ -40,8 +40,11 @@ export function TutorSectionRail({
           Sections · <span data-testid="tutor-progress-count">{completed}/{total}</span> done
         </p>
         <ProgressBar value={percent} />
+        <p className="text-body-sm text-foreground md:hidden">
+          {sections.find((section) => section.state === "current")?.title ?? "Lesson"}
+        </p>
       </div>
-      <ol className="sidebar-scroll flex max-h-[calc(100vh-18rem)] min-h-24 flex-col gap-xs overflow-y-auto pr-xs">
+      <ol className="sidebar-scroll hidden max-h-[calc(100vh-18rem)] min-h-24 flex-col gap-xs overflow-y-auto pr-xs md:flex">
         {sections.map((section) => (
           <li
             key={section.index}

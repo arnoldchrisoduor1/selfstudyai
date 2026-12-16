@@ -305,7 +305,28 @@ pub fn validate_generated(
 }
 
 pub fn parse_grade(raw: &str) -> Result<GradeJson, QuestionsError> {
-    let value = extract_json_value(raw)?;
+    let mut value = extract_json_value(raw)?;
+    if let Some(obj) = value.as_object() {
+        if let Some(inner) = obj
+            .get("grade")
+            .cloned()
+            .filter(|inner| inner.is_object())
+            .or_else(|| obj.get("result").cloned().filter(|inner| inner.is_object()))
+        {
+            value = inner;
+        }
+    }
+    let Some(obj) = value.as_object_mut() else {
+        return Err(QuestionsError::validation("grade schema: expected an object"));
+    };
+    coerce_score(obj);
+    coerce_verdict(obj);
+    for key in ["corrections", "additions", "missing_points"] {
+        if let Some(field) = obj.get(key).cloned() {
+            obj.insert(key.to_owned(), string_list(&field));
+        }
+    }
+    coerce_confidence(obj);
     let grade: GradeJson = serde_json::from_value(value)
         .map_err(|e| QuestionsError::validation(format!("grade schema: {e}")))?;
     if !(0.0..=1.0).contains(&grade.score) {
@@ -316,6 +337,101 @@ pub fn parse_grade(raw: &str) -> Result<GradeJson, QuestionsError> {
         return Err(QuestionsError::Invalid("confidence must be 0..=1"));
     }
     Ok(grade)
+}
+
+fn coerce_score(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    let Some(raw) = obj.get("score").cloned() else {
+        return;
+    };
+    let number = match raw {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(text) => text.trim().trim_end_matches('%').parse::<f64>().ok(),
+        _ => None,
+    };
+    let Some(mut number) = number else {
+        return;
+    };
+    if number > 1.0 && number <= 100.0 {
+        number /= 100.0;
+    }
+    number = number.clamp(0.0, 1.0);
+    obj.insert("score".into(), serde_json::json!(number));
+}
+
+fn coerce_verdict(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    let raw = obj
+        .get("verdict")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    let verdict = match raw.as_str() {
+        "correct" | "right" | "yes" | "true" | "pass" => "correct",
+        "incorrect" | "wrong" | "no" | "false" | "fail" => "incorrect",
+        "partial" | "partially_correct" | "partial_credit" | "partially" => "partial",
+        _ => {
+            let score = obj.get("score").and_then(|value| value.as_f64()).unwrap_or(0.0);
+            if score >= 0.85 {
+                "correct"
+            } else if score >= 0.2 {
+                "partial"
+            } else {
+                "incorrect"
+            }
+        }
+    };
+    obj.insert("verdict".into(), serde_json::json!(verdict));
+}
+
+fn coerce_confidence(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    let number = match obj.get("confidence") {
+        Some(serde_json::Value::Number(n)) => n.as_f64(),
+        Some(serde_json::Value::String(text)) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    let mut number = number.unwrap_or(0.7);
+    if number > 1.0 && number <= 100.0 {
+        number /= 100.0;
+    }
+    obj.insert("confidence".into(), serde_json::json!(number.clamp(0.0, 1.0)));
+}
+
+fn string_list(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                serde_json::json!([])
+            } else {
+                serde_json::json!([trimmed])
+            }
+        }
+        serde_json::Value::Array(items) => {
+            let texts: Vec<String> = items
+                .iter()
+                .filter_map(|item| match item {
+                    serde_json::Value::String(text) => {
+                        let trimmed = text.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_owned())
+                        }
+                    }
+                    serde_json::Value::Object(obj) => ["text", "point", "item", "content"]
+                        .iter()
+                        .find_map(|key| obj.get(*key).and_then(|v| v.as_str()))
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_owned),
+                    _ => None,
+                })
+                .collect();
+            serde_json::json!(texts)
+        }
+        _ => serde_json::json!([]),
+    }
 }
 
 #[cfg(test)]
@@ -390,5 +506,18 @@ mod tests {
             GeneratedCitation::Online { .. } => panic!("expected notes citations"),
         }
         validate_generated(&parsed[0], GroundingMode::Notes, Some(&["c1".into()])).unwrap();
+    }
+
+    #[test]
+    fn parse_grade_accepts_model_shaped_json() {
+        let raw = r#"```json
+        {"score":"80%","verdict":"partially_correct","additions":"covers the main idea","corrections":[{"text":"missed the second point"}],"confidence":80}
+        ```"#;
+        let grade = parse_grade(raw).unwrap();
+        assert!((grade.score - 0.8).abs() < 0.001);
+        assert_eq!(grade.verdict, "partial");
+        assert_eq!(grade.additions, vec!["covers the main idea"]);
+        assert_eq!(grade.corrections, vec!["missed the second point"]);
+        assert!((grade.confidence - 0.8).abs() < 0.001);
     }
 }

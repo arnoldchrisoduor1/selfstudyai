@@ -8,9 +8,8 @@ use serde::Serialize;
 use storage::{
     ActivityIncrement, AttemptRepository, CardStateRepository, DailyActivityRepository,
     FinalTestRepository, IntegrityEventRepository, LearningSettingsRepository,
-    NewFinalTestRow, NewPointsLedgerRow, NewReviewLogRow, NewUsageEvent, PointsLedgerRepository,
-    QuestionRepository, ReviewLogRepository, StudySessionRepository, TestQuestionRepository,
-    UsageEventRepository,
+    NewFinalTestRow, NewPointsLedgerRow, NewReviewLogRow, PointsLedgerRepository,
+    QuestionRepository, ReviewLogRepository, StudySessionRepository,     TestQuestionRepository,
 };
 use study_core::{
     Attempt, AttemptVerdict, CognitiveLevel, DailyActivity, DailyGoalProgress, Dashboard,
@@ -21,11 +20,10 @@ use study_core::{
 };
 
 use crate::error::ApiError;
-use crate::services::{citation_source_text, load_chat_provider};
+use crate::services::grade_written;
 use crate::state::AppState;
 use study_core::{CardLearningState, CardState, QuestionPublic, SubmitAnswer, TopicBreakdown};
-use questions::{grade_from_ai_json, grade_mcq, grading_system_prompt, grading_user_prompt};
-use ai::ChatMessage;
+use questions::grade_mcq;
 
 const LEDGER_REASON_ANSWER: &str = "answer";
 const LEDGER_REASON_OVERRIDE: &str = "override_compensation";
@@ -805,54 +803,31 @@ async fn grade_test_answer(
                 .selected_option
                 .as_deref()
                 .ok_or(ApiError::Invalid("selected_option required"))?;
-            grade_mcq(&question, selected)?
+            let grade = grade_mcq(&question, selected)?;
+            GradeLike {
+                score: grade.score,
+                verdict: grade.verdict,
+                feedback: grade.feedback,
+                graded_by: grade.graded_by,
+                confidence: grade.confidence,
+            }
         }
         QuestionKind::Written => {
             let answer = body
                 .answer_text
                 .as_deref()
                 .ok_or(ApiError::Invalid("answer_text required"))?;
-            let source_text = citation_source_text(&state.store, &question).await?;
-            let (provider, provider_label, chat_model) = load_chat_provider(state).await?;
-            let messages = [
-                ChatMessage {
-                    role: "system".into(),
-                    content: grading_system_prompt(),
-                },
-                ChatMessage {
-                    role: "user".into(),
-                    content: grading_user_prompt(
-                        &question.stem,
-                        question.model_answer.as_deref().unwrap_or(""),
-                        answer,
-                        &source_text,
-                    ),
-                },
-            ];
-            let raw = provider
-                .chat(&messages)
-                .await
-                .map_err(|e| ApiError::Upstream(e.to_string()))?;
-            let _ = state
-                .store
-                .create_usage_event(NewUsageEvent {
-                    provider: provider_label,
-                    model: chat_model,
-                    kind: "grading".into(),
-                    tokens_in: 0,
-                    tokens_out: 0,
-                })
-                .await?;
-            grade_from_ai_json(&raw, question.model_answer.clone())?
+            let grade = grade_written(state, &question, answer).await;
+            GradeLike {
+                score: grade.score,
+                verdict: grade.verdict,
+                feedback: grade.feedback,
+                graded_by: grade.graded_by,
+                confidence: grade.confidence,
+            }
         }
     };
-    Ok(GradeLike {
-        score: grade.score,
-        verdict: grade.verdict,
-        feedback: grade.feedback,
-        graded_by: grade.graded_by,
-        confidence: grade.confidence,
-    })
+    Ok(grade)
 }
 
 pub async fn submit_test(state: &AppState, test_id: &str) -> Result<FinalTest, ApiError> {

@@ -1,16 +1,31 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 
+import { Badge } from "@self-study/ui/Badge";
 import { Button } from "@self-study/ui/Button";
+import { Checkbox } from "@self-study/ui/Checkbox";
 import { Icon } from "@self-study/ui/Icon";
 import { Input } from "@self-study/ui/Input";
 import { cn } from "@self-study/ui/cn";
 
 import type { Topic } from "@/lib/api-client";
 
+export interface TutorTopicMastery {
+  card_count: number;
+  mastery_pct: number;
+  status: string;
+}
+
+export interface TutorTopicProgress {
+  step: number;
+  total: number;
+}
+
 export interface TutorTopicPickerProps {
   topics: Topic[];
-  value: string;
-  onChange: (topicId: string) => void;
+  selectedIds: string[];
+  onSelectedIdsChange: (ids: string[]) => void;
+  masteryByTopicId?: Map<string, TutorTopicMastery>;
+  progressByTopicId?: Map<string, TutorTopicProgress>;
   className?: string;
   "data-testid"?: string;
 }
@@ -67,6 +82,12 @@ function buildForest(rows: Topic[]): TopicNode[] {
   return roots;
 }
 
+function collectIds(node: TopicNode): string[] {
+  const ids = [node.topic.id];
+  for (const child of node.children) ids.push(...collectIds(child));
+  return ids;
+}
+
 function matchesSearch(node: TopicNode, query: string): boolean {
   if (!query) return true;
   if (node.topic.title.toLowerCase().includes(query)) return true;
@@ -77,31 +98,40 @@ function TreeRow({
   node,
   depth,
   query,
-  selectedId,
-  onSelect,
+  selected,
+  onToggle,
+  onToggleBranch,
   expanded,
   onExpandToggle,
+  masteryByTopicId,
+  progressByTopicId,
 }: {
   node: TopicNode;
   depth: number;
   query: string;
-  selectedId: string;
-  onSelect: (id: string) => void;
+  selected: Set<string>;
+  onToggle: (topicId: string, checked: boolean) => void;
+  onToggleBranch: (ids: string[], checked: boolean) => void;
   expanded: Set<string>;
   onExpandToggle: (id: string) => void;
+  masteryByTopicId?: Map<string, TutorTopicMastery>;
+  progressByTopicId?: Map<string, TutorTopicProgress>;
 }) {
   if (!matchesSearch(node, query)) return null;
   const hasChildren = node.children.length > 0;
   const open = expanded.has(node.topic.id) || Boolean(query);
-  const selected = node.topic.id === selectedId;
+  const branchIds = collectIds(node);
+  const branchSelected = branchIds.filter((id) => selected.has(id));
+  const branchChecked = branchSelected.length === branchIds.length;
+  const branchIndeterminate = branchSelected.length > 0 && !branchChecked;
+  const mastery = masteryByTopicId?.get(node.topic.id);
+  const progress = progressByTopicId?.get(node.topic.id);
+  const checked = hasChildren ? branchChecked : selected.has(node.topic.id);
 
   return (
     <div className="flex flex-col gap-xs">
       <div
-        className={cn(
-          "flex min-h-11 items-center gap-xs rounded-md pr-xs",
-          selected ? "bg-primary-subtle" : "hover:bg-muted/50",
-        )}
+        className="flex min-h-11 items-center gap-xs rounded-md pr-xs hover:bg-muted/50"
         style={{ paddingLeft: `${depth * 12 + 4}px` }}
       >
         {hasChildren ? (
@@ -119,19 +149,46 @@ function TreeRow({
         ) : (
           <span className="inline-block h-9 w-9 shrink-0" aria-hidden />
         )}
-        <Button
-          type="button"
-          variant="quiet"
-          data-testid="tutor-topic"
-          className={cn(
-            "h-auto min-h-11 min-w-0 flex-1 justify-start whitespace-normal py-sm text-left font-normal",
-            selected ? "text-primary" : "text-foreground",
-          )}
-          aria-pressed={selected}
-          onClick={() => onSelect(node.topic.id)}
-        >
-          {node.topic.title}
-        </Button>
+        <div className="flex min-w-0 flex-1 items-center gap-sm">
+          <Checkbox
+            label={node.topic.title}
+            checked={checked}
+            ref={(el) => {
+              if (el) el.indeterminate = hasChildren && branchIndeterminate;
+            }}
+            data-testid="tutor-topic"
+            onChange={(event) =>
+              hasChildren
+                ? onToggleBranch(branchIds, event.target.checked)
+                : onToggle(node.topic.id, event.target.checked)
+            }
+            className="min-w-0 flex-1"
+          />
+          <div className="flex shrink-0 items-center gap-xs">
+            {progress && progress.total > 0 ? (
+              <span
+                className="font-mono text-label-sm text-text-subtle"
+                title="Lesson progress"
+              >
+                {progress.step}/{progress.total}
+              </span>
+            ) : null}
+            {mastery && mastery.card_count > 0 ? (
+              <Badge
+                label={`${Math.round(mastery.mastery_pct)}%`}
+                tone={
+                  mastery.status === "Strong"
+                    ? "strong"
+                    : mastery.status === "Review"
+                      ? "review"
+                      : mastery.status === "Weak"
+                        ? "weak"
+                        : "stable"
+                }
+              />
+            ) : null}
+          </div>
+        </div>
       </div>
       {hasChildren && open
         ? node.children.map((child) => (
@@ -140,10 +197,13 @@ function TreeRow({
               node={child}
               depth={depth + 1}
               query={query}
-              selectedId={selectedId}
-              onSelect={onSelect}
+              selected={selected}
+              onToggle={onToggle}
+              onToggleBranch={onToggleBranch}
               expanded={expanded}
               onExpandToggle={onExpandToggle}
+              masteryByTopicId={masteryByTopicId}
+              progressByTopicId={progressByTopicId}
             />
           ))
         : null}
@@ -153,36 +213,35 @@ function TreeRow({
 
 export function TutorTopicPicker({
   topics,
-  value,
-  onChange,
+  selectedIds,
+  onSelectedIdsChange,
+  masteryByTopicId,
+  progressByTopicId,
   className,
   ...props
 }: TutorTopicPickerProps) {
-  const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const rootRef = useRef<HTMLDivElement>(null);
-
   const lessonTopics = useMemo(() => topics.filter(isTutorLessonTopic), [topics]);
   const forest = useMemo(() => buildForest(lessonTopics), [lessonTopics]);
-  const selected = lessonTopics.find((topic) => topic.id === value);
+  const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
   const query = search.trim().toLowerCase();
 
-  useEffect(() => {
-    if (!open) return;
-    function onDoc(event: MouseEvent) {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+  function onToggle(topicId: string, checked: boolean) {
+    const next = new Set(selected);
+    if (checked) next.add(topicId);
+    else next.delete(topicId);
+    onSelectedIdsChange([...next]);
+  }
+
+  function onToggleBranch(ids: string[], checked: boolean) {
+    const next = new Set(selected);
+    for (const id of ids) {
+      if (checked) next.add(id);
+      else next.delete(id);
     }
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("mousedown", onDoc);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDoc);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+    onSelectedIdsChange([...next]);
+  }
 
   function onExpandToggle(id: string) {
     setExpanded((prev) => {
@@ -193,67 +252,59 @@ export function TutorTopicPicker({
     });
   }
 
-  function onSelect(id: string) {
-    onChange(id);
-    setOpen(false);
-    setSearch("");
-  }
-
   return (
     <div
-      ref={rootRef}
-      className={cn("relative flex flex-col gap-xs", className)}
+      className={cn("flex flex-col gap-sm", className)}
       data-testid={props["data-testid"] ?? "tutor-topic-picker"}
     >
-      <p className="text-label-md text-text-muted">Topic</p>
-      <Button
-        type="button"
-        variant="secondary"
-        className="h-auto min-h-11 w-full justify-between gap-sm py-sm text-left"
-        aria-expanded={open}
-        aria-haspopup="listbox"
-        data-testid="tutor-topic-trigger"
-        onClick={() => setOpen((current) => !current)}
-      >
-        <span className="min-w-0 flex-1 truncate font-medium">
-          {selected?.title ?? "Choose a topic"}
-        </span>
-        <Icon name={open ? "expand_less" : "expand_more"} size="sm" />
-      </Button>
-
-      {open ? (
-        <div
-          className="absolute left-0 right-0 top-full z-20 mt-xs flex flex-col gap-sm rounded-lg border border-border bg-surface p-sm shadow-md"
-          role="listbox"
-          aria-label="Topics"
-        >
-          <Input
-            label="Search topics"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Find a chapter or section"
-            data-testid="tutor-topic-search"
-          />
-          <div className="max-h-72 overflow-y-auto">
-            {forest.length === 0 ? (
-              <p className="p-sm text-body-sm text-text-muted">No study topics for this subject.</p>
-            ) : (
-              forest.map((node) => (
-                <TreeRow
-                  key={node.topic.id}
-                  node={node}
-                  depth={0}
-                  query={query}
-                  selectedId={value}
-                  onSelect={onSelect}
-                  expanded={expanded}
-                  onExpandToggle={onExpandToggle}
-                />
-              ))
-            )}
-          </div>
+      <Input
+        label="Search topics"
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+        placeholder="Find a chapter or section"
+        data-testid="tutor-topic-search"
+      />
+      <div className="flex flex-wrap items-center justify-between gap-xs">
+        <p className="text-label-sm text-text-muted">
+          {selectedIds.length
+            ? `${selectedIds.length} topic${selectedIds.length === 1 ? "" : "s"} selected`
+            : "Select a chapter or any sections inside it"}
+        </p>
+        <div className="flex flex-wrap gap-xs">
+          <Button
+            type="button"
+            variant="quiet"
+            size="sm"
+            onClick={() => onSelectedIdsChange(lessonTopics.map((topic) => topic.id))}
+          >
+            Select all
+          </Button>
+          <Button type="button" variant="quiet" size="sm" onClick={() => onSelectedIdsChange([])}>
+            Clear
+          </Button>
         </div>
-      ) : null}
+      </div>
+      <div className="max-h-72 overflow-y-auto rounded-md border border-border bg-surface p-sm">
+        {forest.length === 0 ? (
+          <p className="p-sm text-body-sm text-text-muted">No study topics for this subject.</p>
+        ) : (
+          forest.map((node) => (
+            <TreeRow
+              key={node.topic.id}
+              node={node}
+              depth={0}
+              query={query}
+              selected={selected}
+              onToggle={onToggle}
+              onToggleBranch={onToggleBranch}
+              expanded={expanded}
+              onExpandToggle={onExpandToggle}
+              masteryByTopicId={masteryByTopicId}
+              progressByTopicId={progressByTopicId}
+            />
+          ))
+        )}
+      </div>
     </div>
   );
 }

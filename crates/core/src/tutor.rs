@@ -260,6 +260,9 @@ pub struct TutorSessionState {
     pub ended_at: Option<DateTime<Utc>>,
     #[serde(default = "template_mode")]
     pub model_mode: String,
+    /// Topics whose source passages this lesson includes. Empty on older sessions.
+    #[serde(default)]
+    pub scope_topic_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -891,6 +894,7 @@ pub fn new_session(
         last_activity_at: clock.now_utc(),
         ended_at: None,
         model_mode: template_mode(),
+        scope_topic_ids: Vec::new(),
     }
 }
 
